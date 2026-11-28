@@ -1,6 +1,5 @@
 import React from 'react';
 import { MapPin, Clock, Phone, Mail, Navigation, Bell } from 'lucide-react';
-import { IMAGES } from '../assets/images';
 import { StoreSettings } from '../types';
 import { OptimizedImage } from './OptimizedImage';
 
@@ -108,8 +107,8 @@ export const StoreLocationSection: React.FC<StoreLocationSectionProps> = ({ sett
           <div className="lg:col-span-5">
             <div className="relative rounded-2xl overflow-hidden shadow-xl border border-stone-200 bg-stone-100 group">
               <OptimizedImage
-                src={IMAGES.storefrontShop}
-                alt="Mama Sam Supermercato Africano e Caraibico a Messina"
+                src="/assets/aistudio/Facciata_del_Mini_Supermarket_Mama_Sam_68ca4cd1.png"
+                alt="Facciata del Mini Supermarket Mama Sam a Messina"
                 width={640}
                 height={480}
                 widths={[400, 640, 800]}

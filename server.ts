@@ -582,20 +582,31 @@ async function ensureBackendAdminAccounts(): Promise<void> {
     saveStoredAdminCredentials(creds);
   }
 
-  // Optional Supabase Auth sync ONLY for the single admin email when explicitly seeded via env
-  if (isServerSupabaseConfigured() && supabaseServer && envPassword && !creds[SINGLE_ADMIN_EMAIL]?.passwordChangedAt) {
+  // Enforce single administrator account on Supabase Auth (remove legacy secondary admin accounts)
+  if (isServerSupabaseConfigured() && supabaseServer) {
     try {
       const { data: userList } = await supabaseServer.auth.admin.listUsers();
-      const existingUser = (userList?.users || []).find(
-        u => u.email?.toLowerCase() === SINGLE_ADMIN_EMAIL
-      );
-      if (!existingUser) {
-        await supabaseServer.auth.admin.createUser({
-          email: SINGLE_ADMIN_EMAIL,
-          password: envPassword,
-          email_confirm: true,
-          user_metadata: { role: 'admin', full_name: 'Mama Sam Administrator' }
-        });
+      const users = userList?.users || [];
+      for (const u of users) {
+        const uEmail = u.email?.toLowerCase() || '';
+        const isLegacySecondary =
+          uEmail !== SINGLE_ADMIN_EMAIL &&
+          (uEmail === 'admin@mamasam.it' || u.user_metadata?.role === 'admin');
+        if (isLegacySecondary) {
+          await supabaseServer.auth.admin.deleteUser(u.id).catch(() => null);
+        }
+      }
+
+      if (envPassword && !creds[SINGLE_ADMIN_EMAIL]?.passwordChangedAt && !creds[SINGLE_ADMIN_EMAIL]?.setupPending) {
+        const existingUser = users.find(u => u.email?.toLowerCase() === SINGLE_ADMIN_EMAIL);
+        if (!existingUser) {
+          await supabaseServer.auth.admin.createUser({
+            email: SINGLE_ADMIN_EMAIL,
+            password: envPassword,
+            email_confirm: true,
+            user_metadata: { role: 'admin', full_name: 'Mama Sam Administrator' }
+          });
+        }
       }
     } catch (e: any) {
       console.warn('[Supabase Auth] Single admin sync note:', e.message);
@@ -814,25 +825,38 @@ app.get('/api/admin/schema-sql', requireAdminAuth, (_req: Request, res: Response
   }
 });
 
-// 0c. Sync local catalog, categories, and settings into connected Supabase database (Admin only)
-app.post('/api/admin/supabase/sync', requireAdminAuth, async (_req: Request, res: Response) => {
+async function syncAllLocalDataToSupabase(onlyIfEmpty = false) {
   if (!isServerSupabaseConfigured() || !supabaseServer) {
-    return res.status(400).json({ error: 'Variabili Supabase non configurate sul server.' });
+    throw new Error('Variabili Supabase non configurate sul server.');
   }
 
-  try {
-    const health = await testSupabaseConnection();
-    if (!health.schemaReady) {
-      return res.status(400).json({
-        error: 'Le tabelle Supabase non esistono ancora. Esegui prima lo script SQL nell’SQL Editor del tuo progetto Supabase.'
-      });
-    }
+  const health = await testSupabaseConnection();
+  if (!health.schemaReady) {
+    return {
+      skipped: true,
+      reason: 'schema_not_ready',
+      status: health
+    };
+  }
 
-    const settings = readData<any>('settings.json', {});
-    const categories = readData<any[]>('categories.json', []);
-    const products = readData<any[]>('products.json', []);
+  const settings = readData<any>('settings.json', {});
+  const categories = readData<any[]>('categories.json', []);
+  const products = readData<any[]>('products.json', []);
+  const recipes = readData<any[]>('recipes.json', []);
+  const reviews = readData<any[]>('reviews.json', []);
+  const pushSubs = readData<StoredPushSubscription[]>('push_subscriptions.json', []);
 
-    if (settings && Object.keys(settings).length > 0) {
+  let settingsSynced = false;
+  let categoriesSynced = 0;
+  let productsSynced = 0;
+  let recipesSynced = 0;
+  let reviewsSynced = 0;
+  let pushSubsSynced = 0;
+
+  // 1. Store settings
+  if (settings && Object.keys(settings).length > 0 && (!onlyIfEmpty || !health.tables?.settings || health.tables.products === 0)) {
+    const { data: existingSettings } = await supabaseServer.from('store_settings').select('id').eq('id', 'primary').maybeSingle();
+    if (!onlyIfEmpty || !existingSettings) {
       const { error: setErr } = await supabaseServer.from('store_settings').upsert({
         id: 'primary',
         announcement: settings.announcement || '',
@@ -850,45 +874,147 @@ app.post('/api/admin/supabase/sync', requireAdminAuth, async (_req: Request, res
         updated_at: new Date().toISOString()
       });
       if (setErr) {
-        return res.status(500).json({ error: `Errore sync impostazioni: ${setErr.message}` });
+        throw new Error(`Errore sync impostazioni: ${setErr.message}`);
       }
+      settingsSynced = true;
+    }
+  }
+
+  // 2. Categories
+  if (categories.length > 0 && (!onlyIfEmpty || (health.tables?.categories ?? 0) === 0)) {
+    const catRows = categories.map(c => ({
+      id: c.id,
+      name: c.name,
+      summary: c.summary || '',
+      image: c.image || '',
+      item_count: Number(c.itemCount || 0)
+    }));
+    const { error: catErr } = await supabaseServer
+      .from('categories')
+      .upsert(catRows, { onConflict: 'id' });
+    if (catErr) {
+      throw new Error(`Errore sync categorie: ${catErr.message}`);
+    }
+    categoriesSynced = catRows.length;
+  }
+
+  // 3. Products
+  if (products.length > 0 && (!onlyIfEmpty || (health.tables?.products ?? 0) === 0)) {
+    const prodRows = products.map(toDbProduct);
+    const { error: prodErr } = await supabaseServer
+      .from('products')
+      .upsert(prodRows, { onConflict: 'id' });
+    if (prodErr) {
+      throw new Error(`Errore sync prodotti: ${prodErr.message}`);
+    }
+    productsSynced = prodRows.length;
+  }
+
+  // 4. Recipes (optional extended table)
+  if (recipes.length > 0 && (!onlyIfEmpty || (health.tables?.recipes ?? 0) === 0)) {
+    const recRows = recipes.map(r => ({
+      id: r.id,
+      title: r.title,
+      region: r.region || '',
+      difficulty: r.difficulty || '',
+      prep_time: r.prepTime || '',
+      description: r.description || '',
+      image: r.image || '',
+      total_price: Number(r.totalPrice || 0),
+      ingredients: Array.isArray(r.ingredients) ? r.ingredients : [],
+      cooking_method: Array.isArray(r.cookingMethod) ? r.cookingMethod : []
+    }));
+    const { error: recErr } = await supabaseServer.from('recipes').upsert(recRows, { onConflict: 'id' });
+    if (!recErr) {
+      recipesSynced = recRows.length;
+    }
+  }
+
+  // 5. Reviews (optional extended table)
+  if (reviews.length > 0 && (!onlyIfEmpty || (health.tables?.reviews ?? 0) === 0)) {
+    const revRows = reviews.map(r => ({
+      id: r.id,
+      author: r.author,
+      stats: r.stats || '',
+      rating: Number(r.rating || 5),
+      content: r.content,
+      store_response: r.storeResponse || null
+    }));
+    const { error: revErr } = await supabaseServer.from('reviews').upsert(revRows, { onConflict: 'id' });
+    if (!revErr) {
+      reviewsSynced = revRows.length;
+    }
+  }
+
+  // 6. Push subscriptions (optional extended table)
+  if (pushSubs.length > 0) {
+    const subRows = pushSubs.map(s => ({
+      id: s.id,
+      endpoint: s.endpoint,
+      p256dh: s.keys.p256dh,
+      auth: s.keys.auth,
+      topic_new_arrivals: Boolean(s.topics?.newArrivals),
+      topic_store_hours: Boolean(s.topics?.storeHours),
+      created_at: s.createdAt,
+      updated_at: s.updatedAt
+    }));
+    const { error: subErr } = await supabaseServer.from('push_subscriptions').upsert(subRows, { onConflict: 'endpoint' });
+    if (!subErr) {
+      pushSubsSynced = subRows.length;
+    }
+  }
+
+  // 7. Single-admin role binding in public.user_roles
+  try {
+    const { data: userList } = await supabaseServer.auth.admin.listUsers();
+    const adminUser = (userList?.users || []).find(
+      u => u.email?.toLowerCase() === SINGLE_ADMIN_EMAIL
+    );
+    if (adminUser) {
+      await supabaseServer
+        .from('user_roles')
+        .upsert({ user_id: adminUser.id, role: 'admin', updated_at: new Date().toISOString() }, { onConflict: 'user_id' });
+      // Remove any non-primary user roles to strictly enforce single admin
+      await supabaseServer.from('user_roles').delete().neq('user_id', adminUser.id);
+    }
+  } catch (roleErr: any) {
+    console.warn('[Supabase Sync] Role sync note:', roleErr?.message || roleErr);
+  }
+
+  const updatedHealth = await testSupabaseConnection();
+  return {
+    skipped: false,
+    synced: {
+      settings: settingsSynced,
+      categories: categoriesSynced,
+      products: productsSynced,
+      recipes: recipesSynced,
+      reviews: reviewsSynced,
+      pushSubscriptions: pushSubsSynced
+    },
+    status: updatedHealth
+  };
+}
+
+// 0c. Sync local catalog, categories, recipes, reviews, and settings into connected Supabase database (Admin only)
+app.post('/api/admin/supabase/sync', requireAdminAuth, async (_req: Request, res: Response) => {
+  if (!isServerSupabaseConfigured() || !supabaseServer) {
+    return res.status(400).json({ error: 'Variabili Supabase non configurate sul server.' });
+  }
+
+  try {
+    const result = await syncAllLocalDataToSupabase(false);
+    if (result.skipped) {
+      return res.status(400).json({
+        error: 'Le tabelle Supabase non esistono ancora. Esegui prima lo script SQL nell’SQL Editor del tuo progetto Supabase.',
+        status: result.status
+      });
     }
 
-    if (categories.length > 0) {
-      const catRows = categories.map(c => ({
-        id: c.id,
-        name: c.name,
-        summary: c.summary || '',
-        image: c.image || '',
-        item_count: Number(c.itemCount || 0)
-      }));
-      const { error: catErr } = await supabaseServer
-        .from('categories')
-        .upsert(catRows, { onConflict: 'id' });
-      if (catErr) {
-        return res.status(500).json({ error: `Errore sync categorie: ${catErr.message}` });
-      }
-    }
-
-    if (products.length > 0) {
-      const prodRows = products.map(toDbProduct);
-      const { error: prodErr } = await supabaseServer
-        .from('products')
-        .upsert(prodRows, { onConflict: 'id' });
-      if (prodErr) {
-        return res.status(500).json({ error: `Errore sync prodotti: ${prodErr.message}` });
-      }
-    }
-
-    const updatedHealth = await testSupabaseConnection();
     return res.json({
       success: true,
-      synced: {
-        settings: true,
-        categories: categories.length,
-        products: products.length
-      },
-      status: updatedHealth
+      synced: result.synced,
+      status: result.status
     });
   } catch (err: any) {
     return res.status(500).json({ error: `Errore sincronizzazione Supabase: ${err?.message || 'Unknown'}` });
@@ -1056,15 +1182,57 @@ app.post('/api/categories', requireAdminAuth, async (req: Request, res: Response
 });
 
 // 3. Recipes
-app.get('/api/recipes', (_req: Request, res: Response) => {
+app.get('/api/recipes', async (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+  if (isServerSupabaseConfigured() && supabaseServer) {
+    try {
+      const { data, error } = await supabaseServer.from('recipes').select('*').order('id', { ascending: true });
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return res.json(
+          data.map(r => ({
+            id: r.id,
+            title: r.title,
+            region: r.region || '',
+            difficulty: r.difficulty || '',
+            prepTime: r.prep_time || '',
+            description: r.description || '',
+            image: r.image || '',
+            totalPrice: Number(r.total_price || 0),
+            ingredients: Array.isArray(r.ingredients) ? r.ingredients : [],
+            cookingMethod: Array.isArray(r.cooking_method) ? r.cooking_method : []
+          }))
+        );
+      }
+    } catch {
+      // Fallback to local recipes.json
+    }
+  }
   const recipes = readData('recipes.json', []);
   res.json(recipes);
 });
 
 // 4. Reviews
-app.get('/api/reviews', (_req: Request, res: Response) => {
+app.get('/api/reviews', async (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+  if (isServerSupabaseConfigured() && supabaseServer) {
+    try {
+      const { data, error } = await supabaseServer.from('reviews').select('*').order('id', { ascending: true });
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return res.json(
+          data.map(r => ({
+            id: r.id,
+            author: r.author,
+            stats: r.stats || '',
+            rating: Number(r.rating || 5),
+            content: r.content,
+            storeResponse: r.store_response || undefined
+          }))
+        );
+      }
+    } catch {
+      // Fallback to local reviews.json
+    }
+  }
   const reviews = readData('reviews.json', []);
   res.json(reviews);
 });
@@ -1977,15 +2145,28 @@ app.post('/api/admin/claim', async (req: Request, res: Response) => {
       const adminUser = (userList?.users || []).find(
         u => u.email?.toLowerCase() === SINGLE_ADMIN_EMAIL
       );
+      let targetUserId = adminUser?.id;
       if (adminUser) {
         await supabaseServer.auth.admin.updateUserById(adminUser.id, { password });
       } else {
-        await supabaseServer.auth.admin.createUser({
+        const { data: created } = await supabaseServer.auth.admin.createUser({
           email: SINGLE_ADMIN_EMAIL,
           password,
           email_confirm: true,
           user_metadata: { role: 'admin', full_name: 'Mama Sam Administrator' }
         });
+        targetUserId = created?.user?.id;
+      }
+
+      if (targetUserId) {
+        try {
+          await supabaseServer
+            .from('user_roles')
+            .upsert({ user_id: targetUserId, role: 'admin', updated_at: new Date().toISOString() }, { onConflict: 'user_id' });
+          await supabaseServer.from('user_roles').delete().neq('user_id', targetUserId);
+        } catch {
+          // Schema tables may not be created yet; auto-sync binds roles once tables exist
+        }
       }
     } catch (sbErr: any) {
       console.warn('[Supabase Auth] Claim sync note:', sbErr?.message || sbErr);
@@ -2516,7 +2697,7 @@ app.get('/api/push/vapid-public-key', (_req: Request, res: Response) => {
 });
 
 // Subscribe / update browser push notification preferences
-app.post('/api/push/subscribe', (req: Request, res: Response) => {
+app.post('/api/push/subscribe', async (req: Request, res: Response) => {
   const { subscription, topics } = req.body || {};
 
   if (
@@ -2569,6 +2750,27 @@ app.post('/api/push/subscribe', (req: Request, res: Response) => {
   }
 
   writeData('push_subscriptions.json', list);
+
+  if (isServerSupabaseConfigured() && supabaseServer) {
+    try {
+      const savedItem = list.find(item => item.endpoint === subscription.endpoint);
+      if (savedItem) {
+        await supabaseServer.from('push_subscriptions').upsert({
+          id: savedItem.id,
+          endpoint: savedItem.endpoint,
+          p256dh: savedItem.keys.p256dh,
+          auth: savedItem.keys.auth,
+          topic_new_arrivals: newArrivals,
+          topic_store_hours: storeHours,
+          created_at: savedItem.createdAt,
+          updated_at: savedItem.updatedAt
+        }, { onConflict: 'endpoint' });
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
   res.status(201).json({
     success: true,
     topics: { newArrivals, storeHours }
@@ -2576,7 +2778,7 @@ app.post('/api/push/subscribe', (req: Request, res: Response) => {
 });
 
 // Unsubscribe browser push notifications
-app.post('/api/push/unsubscribe', (req: Request, res: Response) => {
+app.post('/api/push/unsubscribe', async (req: Request, res: Response) => {
   const { endpoint } = req.body || {};
   if (!endpoint || typeof endpoint !== 'string') {
     return res.status(400).json({ error: 'Endpoint obbligatorio.' });
@@ -2585,6 +2787,14 @@ app.post('/api/push/unsubscribe', (req: Request, res: Response) => {
   const list = readData<StoredPushSubscription[]>('push_subscriptions.json', []);
   const filtered = list.filter(item => item.endpoint !== endpoint);
   writeData('push_subscriptions.json', filtered);
+
+  if (isServerSupabaseConfigured() && supabaseServer) {
+    try {
+      await supabaseServer.from('push_subscriptions').delete().eq('endpoint', endpoint);
+    } catch {
+      // Non-fatal fallback
+    }
+  }
 
   res.json({ success: true, removed: list.length - filtered.length });
 });
@@ -2685,10 +2895,20 @@ async function startServer() {
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Mama Sam Supermarket server running on http://0.0.0.0:${PORT}`);
     
-    // Background provisioning of admin accounts without blocking the HTTP listener
-    ensureBackendAdminAccounts().catch((err: any) => {
-      console.warn('Backend admin account provisioning note:', err.message);
-    });
+    // Background provisioning of single admin account & automatic Supabase data transfer if tables exist
+    ensureBackendAdminAccounts()
+      .then(() => syncAllLocalDataToSupabase(true))
+      .then((syncRes) => {
+        if (!syncRes.skipped && syncRes.synced) {
+          const s = syncRes.synced;
+          if (s.products || s.categories || s.settings || s.recipes || s.reviews) {
+            console.log('[Supabase Auto-Sync] Transferred local store data:', s);
+          }
+        }
+      })
+      .catch((err: any) => {
+        console.warn('Backend admin/Supabase provisioning note:', err.message);
+      });
   });
 
   server.on('error', (err: any) => {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   X, 
   Lock, 
@@ -30,12 +30,19 @@ import {
   Mail,
   Key,
   Bell,
-  Send
+  Send,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 import { Product, Order, OrderStatus, StoreSettings, ProductCategory } from '../types';
 import { ImageUploadDropzone } from './ImageUploadDropzone';
 import { OptimizedImage } from './OptimizedImage';
 import { resolveImage, resolveProductImage } from '../utils/imageHelper';
+import {
+  playNewOrderSound,
+  playLowInventorySound,
+  unlockAdminAudio
+} from '../utils/adminSounds';
 import { 
   isProductDiscountActive, 
   isProductNewArrival, 
@@ -43,6 +50,14 @@ import {
   getPromotionScheduleStatus,
   formatDateToItalian 
 } from '../utils/promotionsHelper';
+
+const LOW_STOCK_ALERT_THRESHOLD = 5;
+
+function isLowInventoryAlertProduct(p: Product): boolean {
+  if (p.stock === null || p.stock === undefined) return false;
+  if (p.stock > LOW_STOCK_ALERT_THRESHOLD) return false;
+  return p.stock > 0 || p.verificationStatus === 'verificato_etichetta';
+}
 
 // In-memory session holder (tokens are never stored in localStorage or sessionStorage)
 let inMemoryAdminToken = '';
@@ -144,6 +159,97 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [pushSending, setPushSending] = useState(false);
   const [pushFeedback, setPushFeedback] = useState<string | null>(null);
 
+  // Admin Sound Alerts (New Orders & Low Inventory)
+  const [soundAlertsEnabled, setSoundAlertsEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mamasam_admin_sound_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const soundEnabledRef = useRef<boolean>(soundAlertsEnabled);
+  const knownOrderIdsRef = useRef<Set<string> | null>(null);
+  const knownLowStockMapRef = useRef<Map<string, number> | null>(null);
+  const hasInitializedLiveAlertsRef = useRef<boolean>(false);
+  const [newOrderAlertBanner, setNewOrderAlertBanner] = useState<{
+    orderNumber: string;
+    customerName: string;
+    total: number;
+    count: number;
+  } | null>(null);
+  const [lowStockAlertBanner, setLowStockAlertBanner] = useState<{
+    count: number;
+    sampleNames: string[];
+  } | null>(null);
+
+  useEffect(() => {
+    soundEnabledRef.current = soundAlertsEnabled;
+    try {
+      localStorage.setItem('mamasam_admin_sound_enabled', String(soundAlertsEnabled));
+    } catch {
+      // ignore storage errors
+    }
+  }, [soundAlertsEnabled]);
+
+  const toggleSoundAlerts = () => {
+    unlockAdminAudio();
+    setSoundAlertsEnabled(prev => {
+      const next = !prev;
+      if (next) {
+        playNewOrderSound();
+      }
+      return next;
+    });
+  };
+
+  const evaluateLowInventoryAlerts = (productList: Product[], delayMs = 0) => {
+    const lowItems = productList.filter(isLowInventoryAlertProduct);
+    const nextMap = new Map<string, number>();
+    for (const item of lowItems) {
+      nextMap.set(item.id, Number(item.stock ?? 0));
+    }
+
+    if (lowItems.length === 0) {
+      knownLowStockMapRef.current = nextMap;
+      setLowStockAlertBanner(null);
+      return;
+    }
+
+    const prevMap = knownLowStockMapRef.current;
+    let shouldChime = false;
+
+    if (!prevMap) {
+      shouldChime = true;
+    } else {
+      for (const item of lowItems) {
+        const prevQty = prevMap.get(item.id);
+        const curQty = Number(item.stock ?? 0);
+        if (prevQty === undefined || curQty < prevQty) {
+          shouldChime = true;
+          break;
+        }
+      }
+    }
+
+    knownLowStockMapRef.current = nextMap;
+
+    if (shouldChime) {
+      setLowStockAlertBanner({
+        count: lowItems.length,
+        sampleNames: lowItems.slice(0, 3).map(p => `${p.name} (${p.stock ?? 0})`)
+      });
+      if (soundEnabledRef.current) {
+        if (delayMs > 0) {
+          window.setTimeout(() => {
+            if (soundEnabledRef.current) playLowInventorySound();
+          }, delayMs);
+        } else {
+          playLowInventorySound();
+        }
+      }
+    }
+  };
+
   const clearInMemorySession = () => {
     try {
       sessionStorage.removeItem('mamasam_admin_token');
@@ -153,6 +259,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
     inMemoryAdminToken = '';
     inMemoryAdminUser = null;
+    knownOrderIdsRef.current = null;
+    knownLowStockMapRef.current = null;
+    hasInitializedLiveAlertsRef.current = false;
+    setNewOrderAlertBanner(null);
+    setLowStockAlertBanner(null);
     setAuthToken('');
     setAdminUser(null);
     setIsAuthenticated(false);
@@ -181,6 +292,47 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       fetchDashboardData(inMemoryAdminToken);
     }
   }, [isOpen]);
+
+  // Unlock Web Audio on first user interaction inside the open admin panel
+  useEffect(() => {
+    if (!isOpen || !isAuthenticated) return;
+    const handleUnlock = () => unlockAdminAudio();
+    window.addEventListener('pointerdown', handleUnlock, { passive: true });
+    window.addEventListener('keydown', handleUnlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+    };
+  }, [isOpen, isAuthenticated]);
+
+  // Background polling for real-time incoming customer orders and low inventory alerts
+  useEffect(() => {
+    if (!isOpen || !isAuthenticated || !authToken) return;
+
+    const intervalId = window.setInterval(() => {
+      if (!document.hidden) {
+        fetchDashboardData(authToken, { silent: true });
+      }
+    }, 8000);
+
+    const handleVisibility = () => {
+      if (!document.hidden && authToken) {
+        fetchDashboardData(authToken, { silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isOpen, isAuthenticated, authToken]);
+
+  // Re-evaluate low inventory alerts immediately whenever catalog products update in UI
+  useEffect(() => {
+    if (!isOpen || !isAuthenticated || !hasInitializedLiveAlertsRef.current) return;
+    evaluateLowInventoryAlerts(products);
+  }, [products, isOpen, isAuthenticated]);
 
   // Authenticate single administrator account
   const handleLogin = async (e: React.FormEvent) => {
@@ -328,11 +480,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
-  const fetchDashboardData = async (token = authToken) => {
+  const fetchDashboardData = async (token = authToken, options?: { silent?: boolean }) => {
     if (!token) return;
-    setOrdersLoading(true);
+    const isSilent = Boolean(options?.silent);
+    if (!isSilent) setOrdersLoading(true);
     try {
-      const [statsRes, ordersRes, catRes, pushRes] = await Promise.all([
+      const [statsRes, ordersRes, catRes, pushRes, prodsRes] = await Promise.all([
         fetch('/api/admin/stats', {
           headers: { Authorization: `Bearer ${token}` }
         }),
@@ -342,7 +495,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         fetch('/api/categories').catch(() => null),
         fetch('/api/push/stats', {
           headers: { Authorization: `Bearer ${token}` }
-        }).catch(() => null)
+        }).catch(() => null),
+        fetch('/api/products').catch(() => null)
       ]);
 
       if (statsRes.status === 401 || ordersRes.status === 401) {
@@ -351,7 +505,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       }
 
       const statsData = await statsRes.json();
-      const ordersData = await ordersRes.json();
+      const ordersData: Order[] = await ordersRes.json();
       setStats(statsData);
       setOrders(ordersData);
 
@@ -361,10 +515,58 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       if (pushRes && pushRes.ok) {
         setPushStats(await pushRes.json());
       }
+
+      let latestProducts = products;
+      if (prodsRes && prodsRes.ok) {
+        const fetchedProds = await prodsRes.json();
+        if (Array.isArray(fetchedProds)) {
+          latestProducts = fetchedProds;
+        }
+      }
+
+      let orderChimePlayed = false;
+      const incomingIds = new Set<string>(ordersData.map(o => o.id));
+
+      if (!hasInitializedLiveAlertsRef.current) {
+        knownOrderIdsRef.current = incomingIds;
+        hasInitializedLiveAlertsRef.current = true;
+        const pendingOrders = ordersData.filter(o => o.status === 'pending');
+        if (pendingOrders.length > 0) {
+          setNewOrderAlertBanner({
+            orderNumber: pendingOrders[0].orderNumber,
+            customerName: pendingOrders[0].customerName,
+            total: pendingOrders[0].total,
+            count: pendingOrders.length
+          });
+          if (soundEnabledRef.current) {
+            playNewOrderSound();
+            orderChimePlayed = true;
+          }
+        }
+      } else {
+        const prevOrderIds = knownOrderIdsRef.current || new Set<string>();
+        const newlyArrived = ordersData.filter(o => !prevOrderIds.has(o.id));
+        knownOrderIdsRef.current = incomingIds;
+        if (newlyArrived.length > 0) {
+          setNewOrderAlertBanner({
+            orderNumber: newlyArrived[0].orderNumber,
+            customerName: newlyArrived[0].customerName,
+            total: newlyArrived[0].total,
+            count: newlyArrived.length
+          });
+          if (soundEnabledRef.current) {
+            playNewOrderSound();
+            orderChimePlayed = true;
+          }
+          onRefreshProducts();
+        }
+      }
+
+      evaluateLowInventoryAlerts(latestProducts, orderChimePlayed ? 950 : 0);
     } catch (err) {
-      console.error(err);
+      if (!isSilent) console.error(err);
     } finally {
-      setOrdersLoading(false);
+      if (!isSilent) setOrdersLoading(false);
     }
   };
 
@@ -711,6 +913,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             {isAuthenticated && (
               <button
                 type="button"
+                onClick={toggleSoundAlerts}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors border ${
+                  soundAlertsEnabled
+                    ? 'bg-emerald-800/80 hover:bg-emerald-800 text-emerald-100 border-emerald-500/40'
+                    : 'bg-white/10 hover:bg-white/20 text-stone-300 border-white/15'
+                }`}
+                title={
+                  soundAlertsEnabled
+                    ? 'Avvisi sonori attivi per nuovi ordini e scorte basse (clicca per silenziare)'
+                    : 'Avvisi sonori silenziati (clicca per attivare)'
+                }
+              >
+                {soundAlertsEnabled ? (
+                  <Volume2 className="w-3.5 h-3.5 text-emerald-300" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5 text-stone-300" />
+                )}
+                <span className="hidden sm:inline">
+                  {soundAlertsEnabled ? 'Audio ON' : 'Audio OFF'}
+                </span>
+              </button>
+            )}
+            {isAuthenticated && (
+              <button
+                type="button"
                 onClick={handleLogout}
                 className="px-3 py-1.5 rounded-lg bg-emerald-900/60 hover:bg-emerald-900 text-xs font-semibold text-emerald-100 hover:text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
               >
@@ -923,6 +1150,94 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
             {/* Main Content Area */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
+
+              {/* Live Alert Banners (New Orders & Low Inventory) */}
+              {(newOrderAlertBanner || lowStockAlertBanner) && (
+                <div className="space-y-2.5 mb-5">
+                  {newOrderAlertBanner && (
+                    <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-950 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+                      <div className="flex items-center gap-2.5 text-xs">
+                        <div className="w-8 h-8 rounded-lg bg-[#124b2e] text-white flex items-center justify-center shrink-0">
+                          <ShoppingBag className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <p className="font-bold text-emerald-950">
+                            {newOrderAlertBanner.count > 1
+                              ? `${newOrderAlertBanner.count} Nuovi Ordini Ricevuti!`
+                              : `Nuovo Ordine Ricevuto: ${newOrderAlertBanner.orderNumber}`}
+                          </p>
+                          <p className="text-[11px] text-emerald-800">
+                            Cliente: <strong>{newOrderAlertBanner.customerName}</strong> · Totale €{Number(newOrderAlertBanner.total || 0).toFixed(2)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('orders');
+                            setNewOrderAlertBanner(null);
+                          }}
+                          className="px-3 py-1.5 bg-[#124b2e] hover:bg-[#0e3b24] text-white rounded-lg text-xs font-bold cursor-pointer"
+                        >
+                          Vedi Ordini
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewOrderAlertBanner(null)}
+                          className="p-1.5 text-emerald-700 hover:text-emerald-950 rounded-lg hover:bg-emerald-100 cursor-pointer"
+                          aria-label="Chiudi avviso ordine"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {lowStockAlertBanner && (
+                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+                      <div className="flex items-center gap-2.5 text-xs">
+                        <div className="w-8 h-8 rounded-lg bg-amber-500 text-white flex items-center justify-center shrink-0">
+                          <AlertTriangle className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <p className="font-bold text-amber-950">
+                            Avviso Scorte Basse ({lowStockAlertBanner.count}{' '}
+                            {lowStockAlertBanner.count === 1 ? 'prodotto' : 'prodotti'} con ≤ {LOW_STOCK_ALERT_THRESHOLD} unità)
+                          </p>
+                          <p className="text-[11px] text-amber-900">
+                            Articoli in esaurimento: {lowStockAlertBanner.sampleNames.join(', ')}
+                            {lowStockAlertBanner.count > 3 ? '...' : ''}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProductPromoFilter('lowstock');
+                            setActiveTab('products');
+                            setLowStockAlertBanner(null);
+                          }}
+                          className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold cursor-pointer"
+                        >
+                          Controlla Scorte
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLowStockAlertBanner(null)}
+                          className="p-1.5 text-amber-700 hover:text-amber-950 rounded-lg hover:bg-amber-100 cursor-pointer"
+                          aria-label="Chiudi avviso scorte"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               
               {/* TAB 1: OVERVIEW DASHBOARD */}
               {activeTab === 'dashboard' && stats && (
@@ -2507,6 +2822,63 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </button>
                     </form>
                   </div>
+                  </div>
+
+                  {/* ADMIN DESK AUDIO ALERTS CONFIGURATION */}
+                  <div className="bg-white p-5 rounded-xl border border-stone-200 space-y-3 text-xs">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                          {soundAlertsEnabled ? (
+                            <Volume2 className="w-4 h-4" />
+                          ) : (
+                            <VolumeX className="w-4 h-4" />
+                          )}
+                        </div>
+                        <div>
+                          <h4 className="font-bold text-sm text-slate-900">
+                            Avvisi Sonori Pannello (Nuovi Ordini &amp; Scorte Basse)
+                          </h4>
+                          <p className="text-[11px] text-slate-500">
+                            Riproduce un segnale acustico immediato quando arriva un nuovo ordine o quando la giacenza di un prodotto scende sotto {LOW_STOCK_ALERT_THRESHOLD} unità.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={toggleSoundAlerts}
+                          className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer border transition-colors ${
+                            soundAlertsEnabled
+                              ? 'bg-emerald-50 text-[#124b2e] border-emerald-300'
+                              : 'bg-stone-100 text-slate-600 border-stone-300'
+                          }`}
+                        >
+                          {soundAlertsEnabled ? 'Suoni Attivi (ON)' : 'Silenziato (OFF)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            unlockAdminAudio();
+                            playNewOrderSound();
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#124b2e] hover:bg-[#0e3b24] text-white font-semibold cursor-pointer"
+                        >
+                          Test Suono Ordine
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            unlockAdminAudio();
+                            playLowInventorySound();
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                        >
+                          Test Avviso Scorte
+                        </button>
+                      </div>
+                    </div>
                   </div>
 
                   {/* SINGLE ADMINISTRATOR PASSWORD MANAGEMENT */}

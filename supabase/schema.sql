@@ -256,6 +256,84 @@ CREATE POLICY "settings_admin_update" ON public.store_settings
   WITH CHECK (public.is_admin());
 
 -- --------------------------------------------------------------------
+-- 7b. Recipes Table
+-- --------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.recipes (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  region TEXT,
+  difficulty TEXT,
+  prep_time TEXT,
+  description TEXT,
+  image TEXT,
+  total_price NUMERIC(10, 2) DEFAULT 0,
+  ingredients JSONB NOT NULL DEFAULT '[]'::jsonb,
+  cooking_method JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+ALTER TABLE public.recipes ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "recipes_public_read" ON public.recipes;
+CREATE POLICY "recipes_public_read" ON public.recipes
+  FOR SELECT TO anon, authenticated
+  USING (true);
+
+DROP POLICY IF EXISTS "recipes_admin_all" ON public.recipes;
+CREATE POLICY "recipes_admin_all" ON public.recipes
+  FOR ALL TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+-- --------------------------------------------------------------------
+-- 7c. Reviews Table
+-- --------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.reviews (
+  id TEXT PRIMARY KEY,
+  author TEXT NOT NULL,
+  stats TEXT,
+  rating INTEGER NOT NULL DEFAULT 5 CHECK (rating BETWEEN 1 AND 5),
+  content TEXT NOT NULL,
+  store_response TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+ALTER TABLE public.reviews ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "reviews_public_read" ON public.reviews;
+CREATE POLICY "reviews_public_read" ON public.reviews
+  FOR SELECT TO anon, authenticated
+  USING (true);
+
+DROP POLICY IF EXISTS "reviews_admin_all" ON public.reviews;
+CREATE POLICY "reviews_admin_all" ON public.reviews
+  FOR ALL TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+-- --------------------------------------------------------------------
+-- 7d. Push Subscriptions Table
+-- --------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.push_subscriptions (
+  id TEXT PRIMARY KEY,
+  endpoint TEXT UNIQUE NOT NULL,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  topic_new_arrivals BOOLEAN NOT NULL DEFAULT true,
+  topic_store_hours BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+ALTER TABLE public.push_subscriptions ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "push_subscriptions_admin_all" ON public.push_subscriptions;
+CREATE POLICY "push_subscriptions_admin_all" ON public.push_subscriptions
+  FOR ALL TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+-- --------------------------------------------------------------------
 -- 8. Storage Bucket Policies: 'product-images'
 -- --------------------------------------------------------------------
 -- Create storage bucket if storage schema is available

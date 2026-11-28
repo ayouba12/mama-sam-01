@@ -49,6 +49,8 @@ export interface SupabaseHealthStatus {
     products: number;
     categories: number;
     orders: number;
+    recipes?: number;
+    reviews?: number;
     settings: boolean;
     userRoles: boolean;
   };
@@ -73,12 +75,14 @@ export async function testSupabaseConnection(): Promise<SupabaseHealthStatus> {
   }
 
   try {
-    const [prodRes, catRes, ordRes, setRes, rolesRes, bucketRes] = await Promise.all([
+    const [prodRes, catRes, ordRes, setRes, rolesRes, recRes, revRes, bucketRes] = await Promise.all([
       supabaseServer.from('products').select('id', { count: 'exact', head: true }),
       supabaseServer.from('categories').select('id', { count: 'exact', head: true }),
       supabaseServer.from('orders').select('id', { count: 'exact', head: true }),
       supabaseServer.from('store_settings').select('id').limit(1),
       supabaseServer.from('user_roles').select('id', { count: 'exact', head: true }),
+      supabaseServer.from('recipes').select('id', { count: 'exact', head: true }),
+      supabaseServer.from('reviews').select('id', { count: 'exact', head: true }),
       supabaseServer.storage.getBucket('product-images').catch(() => ({ data: null, error: null }))
     ]);
 
@@ -122,6 +126,8 @@ export async function testSupabaseConnection(): Promise<SupabaseHealthStatus> {
         products: !prodRes.error ? (prodRes.count ?? 0) : 0,
         categories: !catRes.error ? (catRes.count ?? 0) : 0,
         orders: !ordRes.error ? (ordRes.count ?? 0) : 0,
+        recipes: !recRes.error ? (recRes.count ?? 0) : 0,
+        reviews: !revRes.error ? (revRes.count ?? 0) : 0,
         settings: !setRes.error,
         userRoles: !rolesRes.error
       },
