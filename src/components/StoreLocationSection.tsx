@@ -108,7 +108,7 @@ export const StoreLocationSection: React.FC<StoreLocationSectionProps> = ({ sett
             <div className="relative rounded-2xl overflow-hidden shadow-xl border border-stone-200 bg-stone-100 group">
               <OptimizedImage
                 src="/assets/aistudio/Facciata_del_Mini_Supermarket_Mama_Sam_68ca4cd1.png"
-                alt="Facciata del Mini Supermarket Mama Sam a Messina"
+                alt="Facciata del Mini Market Mama Sam a Messina"
                 width={640}
                 height={480}
                 widths={[400, 640, 800]}

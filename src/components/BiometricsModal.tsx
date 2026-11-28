@@ -54,7 +54,7 @@ export const BiometricsModal: React.FC<BiometricsModalProps> = ({
               Non c'è più bisogno di viaggiare fino a Roma o Milano per i servizi biometrici nigeriani!
             </p>
             <p className="text-xs text-emerald-850">
-              Mama Sam Mini Supermarket ospita un centro autorizzato direttamente in Via Ugo Bassi 104 a Messina al servizio della comunità nigeriana in tutta la Sicilia e il Sud Italia.
+              Mama Sam Mini Market ospita un centro autorizzato direttamente in Via Ugo Bassi 104 a Messina al servizio della comunità nigeriana in tutta la Sicilia e il Sud Italia.
             </p>
           </div>
 

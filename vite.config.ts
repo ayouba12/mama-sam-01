@@ -24,9 +24,9 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Mama Sam Supermercato',
+          name: 'Mama Sam Mini Market',
           short_name: 'Mama Sam',
-          description: 'Supermercato africano e caraibico a Messina. Ordina online prodotti freschi per il ritiro rapido in negozio.',
+          description: 'Mini market africano e caraibico a Messina. Ordina online prodotti freschi per il ritiro rapido in negozio.',
           theme_color: '#124b2e',
           background_color: '#fbfbf9',
           display: 'standalone',

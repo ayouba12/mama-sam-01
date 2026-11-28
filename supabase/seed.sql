@@ -1,5 +1,5 @@
 -- ====================================================================
--- MAMA SAM SUPERMARKET - SUPABASE SEED DATA (REAL INVENTORY: 42 PRODUCTS)
+-- MAMA SAM MINI MARKET - SUPABASE SEED DATA (REAL INVENTORY: 42 PRODUCTS)
 -- ====================================================================
 
 -- 1. Store Settings
@@ -8,7 +8,7 @@ VALUES (
   'primary',
   'Ordina online e ritira comodamente in negozio in Via Ugo Bassi 104, Messina (~30 min)',
   true,
-  'Mama Sam Supermercato Africano & Caraibico',
+  'Mama Sam Mini Market Africano & Caraibico',
   'Via Ugo Bassi 104, Isolato 147, 98123 Messina ME, Italia',
   'https://maps.google.com/?q=Via+Ugo+Bassi+104+Messina+Italy',
   '+39 351 290 1397',

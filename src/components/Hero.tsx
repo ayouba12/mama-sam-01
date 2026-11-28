@@ -87,7 +87,7 @@ export const Hero: React.FC<HeroProps> = ({
             <div className="relative rounded-2xl overflow-hidden shadow-xl border border-stone-200 aspect-[4/3] lg:aspect-[4/3.2] bg-stone-100 group">
               <OptimizedImage
                 src={IMAGES.heroShopkeeper}
-                alt="Mama Sam Supermercato Africano e Caraibico a Messina"
+                alt="Mama Sam Mini Market Africano e Caraibico a Messina"
                 width={800}
                 height={640}
                 widths={[400, 800, 1200]}
@@ -102,7 +102,7 @@ export const Hero: React.FC<HeroProps> = ({
               {/* Floating store badge */}
               <div className="absolute bottom-3 left-3 right-3 sm:right-auto sm:max-w-xs bg-white/95 backdrop-blur-md p-3 rounded-xl border border-white/40 shadow-lg text-slate-800 flex items-center justify-between gap-3">
                 <div>
-                  <h3 className="font-bold text-xs text-slate-900 leading-tight">Mama Sam Supermercato</h3>
+                  <h3 className="font-bold text-xs text-slate-900 leading-tight">Mama Sam Mini Market</h3>
                   <p className="text-[11px] text-slate-500">Punto Ritiro in Negozio</p>
                 </div>
                 <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-md uppercase tracking-wider shrink-0">

@@ -34,7 +34,7 @@ const LegalNoticeModal = lazy(() => import('./components/LegalNoticeModal').then
 const DEFAULT_SETTINGS: StoreSettings = {
   announcement: 'Ordina online e ritira comodamente in negozio in Via Ugo Bassi 104, Messina (~30 min)',
   announcementActive: true,
-  storeName: 'Mama Sam Supermercato Africano & Caraibico',
+  storeName: 'Mama Sam Mini Market Africano & Caraibico',
   address: 'Via Ugo Bassi 104, Isolato 147, 98123 Messina ME, Italia',
   googleMapsUrl: 'https://maps.google.com/?q=Via+Ugo+Bassi+104+Messina+Italy',
   phone1: '+39 351 290 1397',

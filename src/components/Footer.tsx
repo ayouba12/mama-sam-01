@@ -42,7 +42,7 @@ export const Footer: React.FC<FooterProps> = ({
                 MAMA SAM
               </span>
               <p className="text-[9.5px] font-bold tracking-[0.16em] text-emerald-400 uppercase mt-0.5">
-                Supermercato Africano &amp; Caraibico
+                Mini Market Africano &amp; Caraibico
               </p>
             </div>
             
@@ -203,7 +203,7 @@ export const Footer: React.FC<FooterProps> = ({
         {/* Bottom Bar */}
         <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-slate-500 text-[11px]">
           <div>
-            <p>© 2026 Mama Sam Supermercato Africano &amp; Caraibico, Messina, Italia.</p>
+            <p>© 2026 Mama Sam Mini Market Africano &amp; Caraibico, Messina, Italia.</p>
             <p className="text-[10px] text-slate-600 mt-0.5 font-mono">
               P.IVA: [in attesa di inserimento] · REA Messina: [in attesa di inserimento]
             </p>

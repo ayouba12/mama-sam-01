@@ -830,7 +830,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </style>
         </head>
         <body>
-          <h2>MAMA SAM SUPERMARKET</h2>
+          <h2>MAMA SAM MINI MARKET</h2>
           <h3>VIA UGO BASSI 104, MESSINA</h3>
           <p style="text-align:center; font-size:12px;">Tel: ${escapeHtml(settings.phone1)}</p>
           <div class="divider"></div>

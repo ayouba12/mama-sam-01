@@ -62,7 +62,7 @@ export const LegalNoticeModal: React.FC<LegalNoticeModalProps> = ({ isOpen, onCl
               <span>Dati Societari e Informazioni Obbligatorie</span>
             </h4>
             <div className="bg-stone-50 p-3 rounded-xl border border-stone-200/80 space-y-1.5 font-mono text-[11px] text-slate-800">
-              <p><strong>Insegna Negozio:</strong> Mama Sam Supermercato Africano &amp; Caraibico</p>
+              <p><strong>Insegna Negozio:</strong> Mama Sam Mini Market Africano &amp; Caraibico</p>
               <p><strong>Denominazione / Ragione Sociale:</strong> [Ragione Sociale da specificare - Ditta Individuale / Società]</p>
               <p><strong>Sede Operativa e Punto Ritiro:</strong> Via Ugo Bassi 104, Isolato 147, 98123 Messina (ME), Italia</p>
               <p><strong>Partita IVA:</strong> [Partita IVA da inserire - es. IT00000000000]</p>

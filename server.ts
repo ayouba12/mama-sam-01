@@ -881,7 +881,7 @@ async function syncAllLocalDataToSupabase(onlyIfEmpty = false) {
         id: 'primary',
         announcement: settings.announcement || '',
         announcement_active: settings.announcementActive !== false,
-        store_name: settings.storeName || 'Mama Sam Supermercato Africano & Caraibico',
+        store_name: settings.storeName || 'Mama Sam Mini Market Africano & Caraibico',
         address: settings.address || '',
         google_maps_url: settings.googleMapsUrl || '',
         phone1: settings.phone1 || '',
@@ -2921,7 +2921,7 @@ async function startServer() {
   }
 
   const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Mama Sam Supermarket server running on http://0.0.0.0:${PORT}`);
+    console.log(`Mama Sam Mini Market server running on http://0.0.0.0:${PORT}`);
     
     // Background provisioning of single admin account & automatic Supabase data transfer if tables exist
     ensureBackendAdminAccounts()

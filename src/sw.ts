@@ -127,7 +127,7 @@ sw.addEventListener('push', (event: SwPushEvent) => {
     }
   }
 
-  const title = payload.title || 'Mama Sam Supermercato';
+  const title = payload.title || 'Mama Sam Mini Market';
   const options: NotificationOptions = {
     body: payload.body || 'Nuovi aggiornamenti disponibili dal negozio a Messina.',
     icon: payload.icon || '/pwa-192x192.png',

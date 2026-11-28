@@ -161,7 +161,7 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             </div>
             <p className="text-[9.5px] sm:text-[10px] font-bold tracking-[0.16em] text-[#1e293b] uppercase mt-0.5">
-              Supermercato Africano &amp; Caraibico
+              Mini Market Africano &amp; Caraibico
             </p>
           </div>
 
