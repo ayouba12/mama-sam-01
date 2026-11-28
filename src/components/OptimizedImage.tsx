@@ -16,9 +16,10 @@ export interface OptimizedImageProps {
 }
 
 const DEFAULT_WIDTHS = [240, 400, 800];
+let apiImageUnavailable = false;
 
 function isServerOptimizableSrc(src: string): boolean {
-  if (!src) return false;
+  if (!src || apiImageUnavailable) return false;
   const trimmed = src.trim();
   if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return false;
   if (
@@ -150,6 +151,7 @@ export const OptimizedImage: React.FC<OptimizedImageProps> = ({
 
   const handleError = () => {
     if (canOptimize) {
+      apiImageUnavailable = true;
       setFallbackToRaw(true);
     } else {
       setIsLoaded(true);

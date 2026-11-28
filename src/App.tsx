@@ -21,6 +21,7 @@ import { usePWAInstall } from './hooks/usePWAInstall';
 
 import { ShoppingBag, ArrowRight } from 'lucide-react';
 import { Product, Recipe, Review, StoreSettings, CartItem, Order } from './types';
+import { loadStorefrontDataset } from './utils/storefrontData';
 
 // Lazy-load secondary modals & admin dashboard to keep initial bundle lean and fast
 const CheckoutModal = lazy(() => import('./components/CheckoutModal').then(m => ({ default: m.CheckoutModal })));
@@ -103,22 +104,15 @@ export default function App() {
     }
   }, [cart]);
 
-  // Fetch initial storefront data in parallel
+  // Fetch initial storefront data in parallel with automatic Supabase + static fallback
   const loadInitialData = useCallback(async () => {
     try {
-      const [setRes, catRes, recRes, revRes, prodRes] = await Promise.all([
-        fetch('/api/settings').catch(() => null),
-        fetch('/api/categories').catch(() => null),
-        fetch('/api/recipes').catch(() => null),
-        fetch('/api/reviews').catch(() => null),
-        fetch('/api/products').catch(() => null)
-      ]);
-
-      if (setRes && setRes.ok) setSettings(await setRes.json());
-      if (catRes && catRes.ok) setCategories(await catRes.json());
-      if (recRes && recRes.ok) setRecipes(await recRes.json());
-      if (revRes && revRes.ok) setReviews(await revRes.json());
-      if (prodRes && prodRes.ok) setProducts(await prodRes.json());
+      const data = await loadStorefrontDataset();
+      if (data.settings) setSettings(data.settings);
+      if (data.categories) setCategories(data.categories);
+      if (data.recipes) setRecipes(data.recipes);
+      if (data.reviews) setReviews(data.reviews);
+      if (data.products) setProducts(data.products);
     } catch (err) {
       console.error('Error fetching storefront data:', err);
     }

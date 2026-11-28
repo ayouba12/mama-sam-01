@@ -44,12 +44,41 @@ cleanupOutdatedCaches();
 // Precache Vite bundle assets injected by vite-plugin-pwa
 precacheAndRoute((self as unknown as SwGlobalScope).__WB_MANIFEST || []);
 
+const jsonOnlyPlugin = {
+  cacheWillUpdate: async ({ response }: { response: Response }) => {
+    if (!response || !response.ok) return null;
+    const ct = (response.headers.get('content-type') || '').toLowerCase();
+    return ct.includes('application/json') ? response : null;
+  }
+};
+
+const imageOnlyPlugin = {
+  cacheWillUpdate: async ({ response }: { response: Response }) => {
+    if (!response || !response.ok) return null;
+    const ct = (response.headers.get('content-type') || '').toLowerCase();
+    return ct.startsWith('image/') ? response : null;
+  }
+};
+
+sw.addEventListener('activate', (event: any) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          .filter((k) => k === 'mamasam-storefront-data' || k === 'mamasam-optimized-images')
+          .map((k) => caches.delete(k))
+      )
+    )
+  );
+});
+
 // Cache optimized AVIF/WebP resized images aggressively for fast mobile repeat visits
 registerRoute(
   ({ url }) => url.pathname === '/api/image' || url.pathname.startsWith('/api/uploads/'),
   new CacheFirst({
-    cacheName: 'mamasam-optimized-images',
+    cacheName: 'mamasam-optimized-images-v2',
     plugins: [
+      imageOnlyPlugin,
       new ExpirationPlugin({
         maxEntries: 250,
         maxAgeSeconds: 30 * 24 * 60 * 60
@@ -58,7 +87,7 @@ registerRoute(
   })
 );
 
-// Stale-while-revalidate for public catalog, categories, recipes, and settings
+// Stale-while-revalidate for public catalog, categories, recipes, and settings (JSON only)
 registerRoute(
   ({ url, request }) =>
     request.method === 'GET' &&
@@ -67,8 +96,9 @@ registerRoute(
       url.pathname === '/api/recipes' ||
       url.pathname === '/api/settings'),
   new StaleWhileRevalidate({
-    cacheName: 'mamasam-storefront-data',
+    cacheName: 'mamasam-storefront-data-v2',
     plugins: [
+      jsonOnlyPlugin,
       new ExpirationPlugin({
         maxEntries: 30,
         maxAgeSeconds: 24 * 60 * 60

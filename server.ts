@@ -1,4 +1,4 @@
-import express, { Request, Response, NextFunction } from 'express';
+import express, { type Request, type Response, type NextFunction } from 'express';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -18,7 +18,7 @@ import {
   toFrontendProduct,
   toDbProduct,
   toFrontendOrder
-} from './server/supabaseClient.js';
+} from './server/supabaseClient.ts';
 
 dotenv.config({ override: true });
 
@@ -312,11 +312,31 @@ async function deleteOrphanedUploadedImage(imageUrl: string | null | undefined, 
 
 const getFilePath = (file: string) => path.join(DATA_DIR, file);
 
+const FALLBACK_PUBLIC_DIR = path.resolve(__dirname, 'public', 'fallback-data');
+const FALLBACK_DIST_DIR = path.resolve(__dirname, 'dist', 'fallback-data');
+
 function readData<T>(file: string, fallback: T): T {
   try {
     const filePath = getFilePath(file);
     if (!fs.existsSync(filePath)) {
-      fs.writeFileSync(filePath, JSON.stringify(fallback, null, 2), 'utf-8');
+      for (const fallbackDir of [FALLBACK_DIST_DIR, FALLBACK_PUBLIC_DIR]) {
+        const bundledPath = path.join(fallbackDir, file);
+        if (fs.existsSync(bundledPath)) {
+          const rawFallback = fs.readFileSync(bundledPath, 'utf-8');
+          const parsedFallback = JSON.parse(rawFallback) as T;
+          try {
+            fs.writeFileSync(filePath, JSON.stringify(parsedFallback, null, 2), 'utf-8');
+          } catch {
+            // Read-only filesystem in serverless/container environments is fine
+          }
+          return parsedFallback;
+        }
+      }
+      try {
+        fs.writeFileSync(filePath, JSON.stringify(fallback, null, 2), 'utf-8');
+      } catch {
+        // Ignore write error on read-only FS
+      }
       return fallback;
     }
     const data = fs.readFileSync(filePath, 'utf-8');
@@ -1136,7 +1156,15 @@ app.get('/api/categories', async (_req: Request, res: Response) => {
         .order('name', { ascending: true });
 
       if (!error && Array.isArray(data) && data.length > 0) {
-        return res.json(data);
+        return res.json(
+          data.map((c: any) => ({
+            id: c.id,
+            name: c.name,
+            summary: c.summary || '',
+            image: c.image || '',
+            itemCount: Number(c.item_count ?? c.itemCount ?? 0)
+          }))
+        );
       }
     } catch (e) {
       console.warn('Supabase categories fetch error:', e);
