@@ -72,6 +72,23 @@ function escapeHtml(value: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
+async function safeReadJson<T = any>(res: Response): Promise<{ ok: boolean; data: T | null; nonJsonError?: string }> {
+  const rawText = await res.text();
+  if (!rawText) {
+    return { ok: true, data: null };
+  }
+  try {
+    return { ok: true, data: JSON.parse(rawText) as T };
+  } catch {
+    return {
+      ok: false,
+      data: null,
+      nonJsonError:
+        'Il backend API di amministrazione non risponde correttamente su questo dominio. Verifica che i route /api/* e il server siano attivi nella distribuzione.'
+    };
+  }
+}
+
 interface AdminPortalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -97,6 +114,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [authSuccessNotice, setAuthSuccessNotice] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authSetupRequired, setAuthSetupRequired] = useState(false);
+  const [authApiUnavailable, setAuthApiUnavailable] = useState(false);
   const [claimPasswordInput, setClaimPasswordInput] = useState('');
   const [claimConfirmInput, setClaimConfirmInput] = useState('');
   const [adminUser, setAdminUser] = useState<any>(() => inMemoryAdminUser);
@@ -280,14 +298,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (!isOpen) return;
 
     if (!inMemoryAdminToken) {
-      fetch('/api/admin/auth-status')
-        .then(r => (r.ok ? r.json() : null))
-        .then(data => {
-          if (data && typeof data.setupRequired === 'boolean') {
-            setAuthSetupRequired(data.setupRequired);
+      setAuthApiUnavailable(false);
+      fetch('/api/admin/auth-status', { headers: { Accept: 'application/json' } })
+        .then(async (r) => {
+          const parsed = await safeReadJson<{ setupRequired?: boolean }>(r);
+          if (!r.ok || !parsed.ok || !parsed.data || typeof parsed.data.setupRequired !== 'boolean') {
+            setAuthApiUnavailable(true);
+            return;
           }
+          setAuthSetupRequired(parsed.data.setupRequired);
         })
-        .catch(() => {});
+        .catch(() => {
+          setAuthApiUnavailable(true);
+        });
     } else {
       fetchDashboardData(inMemoryAdminToken);
     }
@@ -344,13 +367,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     try {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           email: emailInput.trim(),
           password: passwordInput
         })
       });
-      const data = await res.json();
+      const parsed = await safeReadJson(res);
+      if (!parsed.ok || !parsed.data) {
+        throw new Error(parsed.nonJsonError || 'Risposta non valida dal server di autenticazione.');
+      }
+      const data = parsed.data;
       if (!res.ok) {
         throw new Error(data.error || 'Credenziali non valide. Verifica i dati inseriti e riprova.');
       }
@@ -360,6 +387,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setAuthToken(data.token);
       setAdminUser(data.user || null);
       setPasswordInput('');
+      setAuthApiUnavailable(false);
       setIsAuthenticated(true);
       fetchDashboardData(data.token);
     } catch (err: any) {
@@ -382,13 +410,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     try {
       const res = await fetch('/api/admin/claim', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           password: claimPasswordInput,
           confirmPassword: claimConfirmInput
         })
       });
-      const data = await res.json();
+      const parsed = await safeReadJson(res);
+      if (!parsed.ok || !parsed.data) {
+        throw new Error(parsed.nonJsonError || 'Impossibile contattare il server di configurazione.');
+      }
+      const data = parsed.data;
       if (!res.ok) {
         throw new Error(data.error || 'Impossibile completare la configurazione iniziale.');
       }
@@ -399,6 +431,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setClaimPasswordInput('');
       setClaimConfirmInput('');
       setAuthSetupRequired(false);
+      setAuthApiUnavailable(false);
       setIsAuthenticated(true);
       fetchDashboardData(data.token);
     } catch (err: any) {
@@ -456,7 +489,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           confirmPassword: confirmPasswordInput
         })
       });
-      const data = await res.json();
+      const parsedChange = await safeReadJson(res);
+      const data = parsedChange.data || {};
+      if (!parsedChange.ok) {
+        throw new Error(parsedChange.nonJsonError || 'Risposta non valida dal server.');
+      }
       if (res.status === 401 && data.error?.includes('Session')) {
         handleLogout();
         return;
@@ -487,16 +524,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     try {
       const [statsRes, ordersRes, catRes, pushRes, prodsRes] = await Promise.all([
         fetch('/api/admin/stats', {
-          headers: { Authorization: `Bearer ${token}` }
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
         }),
         fetch('/api/orders', {
-          headers: { Authorization: `Bearer ${token}` }
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
         }),
-        fetch('/api/categories').catch(() => null),
+        fetch('/api/categories', { headers: { Accept: 'application/json' } }).catch(() => null),
         fetch('/api/push/stats', {
-          headers: { Authorization: `Bearer ${token}` }
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
         }).catch(() => null),
-        fetch('/api/products').catch(() => null)
+        fetch('/api/products', { headers: { Accept: 'application/json' } }).catch(() => null)
       ]);
 
       if (statsRes.status === 401 || ordersRes.status === 401) {
@@ -504,23 +541,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         return;
       }
 
-      const statsData = await statsRes.json();
-      const ordersData: Order[] = await ordersRes.json();
+      const [statsParsed, ordersParsed] = await Promise.all([
+        safeReadJson(statsRes),
+        safeReadJson<Order[]>(ordersRes)
+      ]);
+      if (!statsParsed.ok || !ordersParsed.ok || !Array.isArray(ordersParsed.data)) {
+        return;
+      }
+      const statsData = statsParsed.data;
+      const ordersData: Order[] = ordersParsed.data;
       setStats(statsData);
       setOrders(ordersData);
 
       if (catRes && catRes.ok) {
-        setCategoriesList(await catRes.json());
+        const catParsed = await safeReadJson<any[]>(catRes);
+        if (catParsed.ok && Array.isArray(catParsed.data)) setCategoriesList(catParsed.data);
       }
       if (pushRes && pushRes.ok) {
-        setPushStats(await pushRes.json());
+        const pushParsed = await safeReadJson(pushRes);
+        if (pushParsed.ok && pushParsed.data) setPushStats(pushParsed.data);
       }
 
       let latestProducts = products;
       if (prodsRes && prodsRes.ok) {
-        const fetchedProds = await prodsRes.json();
-        if (Array.isArray(fetchedProds)) {
-          latestProducts = fetchedProds;
+        const prodsParsed = await safeReadJson<Product[]>(prodsRes);
+        if (prodsParsed.ok && Array.isArray(prodsParsed.data)) {
+          latestProducts = prodsParsed.data;
         }
       }
 
@@ -605,11 +651,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           summary: newCatSummary.trim()
         })
       });
-      if (!res.ok) {
-        const d = await res.json();
-        throw new Error(d.error || 'Errore creazione categoria');
+      const catParsed = await safeReadJson(res);
+      if (!catParsed.ok) {
+        throw new Error(catParsed.nonJsonError || 'Errore creazione categoria');
       }
-      const newCat = await res.json();
+      if (!res.ok) {
+        throw new Error(catParsed.data?.error || 'Errore creazione categoria');
+      }
+      const newCat = catParsed.data;
       setCategoriesList(prev => [...prev, newCat]);
       setNewCatName('');
       setNewCatSummary('');
@@ -708,9 +757,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           },
           body: JSON.stringify(payload)
         });
-        const data = await res.json();
+        const prodParsed = await safeReadJson(res);
+        if (!prodParsed.ok) {
+          throw new Error(prodParsed.nonJsonError || 'Failed to create product.');
+        }
         if (!res.ok) {
-          throw new Error(data.error || 'Failed to create product.');
+          throw new Error(prodParsed.data?.error || 'Failed to create product.');
         }
 
         setIsCreatingProduct(false);
@@ -726,9 +778,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           },
           body: JSON.stringify(payload)
         });
-        const data = await res.json();
+        const updParsed = await safeReadJson(res);
+        if (!updParsed.ok) {
+          throw new Error(updParsed.nonJsonError || 'Failed to update product.');
+        }
         if (!res.ok) {
-          throw new Error(data.error || 'Failed to update product.');
+          throw new Error(updParsed.data?.error || 'Failed to update product.');
         }
 
         setEditingProduct(null);
@@ -772,11 +827,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         body: JSON.stringify(localSettings)
       });
       if (res.ok) {
-        const data = await res.json();
-        onUpdateSettings(data);
-        setSettingsSaved(true);
-        fetchDashboardData();
-        setTimeout(() => setSettingsSaved(false), 2500);
+        const parsedSet = await safeReadJson(res);
+        if (parsedSet.ok && parsedSet.data) {
+          onUpdateSettings(parsedSet.data);
+          setSettingsSaved(true);
+          fetchDashboardData();
+          setTimeout(() => setSettingsSaved(false), 2500);
+        }
       }
     } catch (err) {
       console.error(err);
@@ -798,7 +855,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         },
         body: JSON.stringify(pushForm)
       });
-      const data = await res.json();
+      const pushParsed = await safeReadJson(res);
+      if (!pushParsed.ok || !pushParsed.data) {
+        throw new Error(pushParsed.nonJsonError || 'Errore invio notifiche');
+      }
+      const data = pushParsed.data;
       if (!res.ok) {
         throw new Error(data.error || 'Errore invio notifiche');
       }
@@ -972,6 +1033,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   ? 'Imposta la password iniziale per l’unico account amministratore del negozio.'
                   : 'Area riservata esclusivamente all’amministratore autorizzato del negozio.'}
               </p>
+
+              {authApiUnavailable && (
+                <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs text-left flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    Il servizio di autenticazione backend (<code>/api/admin</code>) non risponde su questo host. Verifica che la distribuzione includa le funzioni API o il server Node.
+                  </span>
+                </div>
+              )}
 
               {authSuccessNotice && (
                 <div className="mb-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs text-left flex items-start gap-2">

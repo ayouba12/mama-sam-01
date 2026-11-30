@@ -52,25 +52,36 @@ app.use(compression({ threshold: 1024 }));
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 
-// Paths & Storage Directories
+// Paths & Storage Directories (supports read-only serverless runtimes via /tmp fallback)
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 const DATA_DIR = path.resolve(__dirname, 'data');
+const WRITABLE_DATA_DIR = IS_SERVERLESS ? path.join(os.tmpdir(), 'mamasam-data') : DATA_DIR;
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
+const WRITABLE_UPLOADS_DIR = IS_SERVERLESS ? path.join(WRITABLE_DATA_DIR, 'uploads') : UPLOADS_DIR;
 const IMG_CACHE_DIR = path.join(os.tmpdir(), 'mamasam-img-cache');
 const SRC_IMAGES_DIR = path.resolve(__dirname, 'src', 'assets', 'images');
 const PUBLIC_ASSETS_DIR = path.resolve(__dirname, 'public', 'assets');
 const DIST_ASSETS_DIR = path.resolve(__dirname, 'dist', 'assets');
 
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-}
-if (!fs.existsSync(IMG_CACHE_DIR)) {
-  fs.mkdirSync(IMG_CACHE_DIR, { recursive: true });
+for (const dir of [WRITABLE_DATA_DIR, WRITABLE_UPLOADS_DIR, IMG_CACHE_DIR]) {
+  try {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  } catch {
+    // Non-fatal in read-only environments
+  }
 }
 
 // Serve uploaded product images securely with immutable long-lived cache headers
+if (IS_SERVERLESS) {
+  app.use('/api/uploads', express.static(WRITABLE_UPLOADS_DIR, {
+    maxAge: '30d',
+    immutable: true,
+    dotfiles: 'ignore',
+    index: false
+  }));
+}
 app.use('/api/uploads', express.static(UPLOADS_DIR, {
   maxAge: '30d',
   immutable: true,
@@ -311,12 +322,19 @@ async function deleteOrphanedUploadedImage(imageUrl: string | null | undefined, 
 }
 
 const getFilePath = (file: string) => path.join(DATA_DIR, file);
+const getWritableFilePath = (file: string) => path.join(WRITABLE_DATA_DIR, file);
 
 const FALLBACK_PUBLIC_DIR = path.resolve(__dirname, 'public', 'fallback-data');
 const FALLBACK_DIST_DIR = path.resolve(__dirname, 'dist', 'fallback-data');
 
 function readData<T>(file: string, fallback: T): T {
   try {
+    if (IS_SERVERLESS) {
+      const tmpPath = getWritableFilePath(file);
+      if (fs.existsSync(tmpPath)) {
+        return JSON.parse(fs.readFileSync(tmpPath, 'utf-8')) as T;
+      }
+    }
     const filePath = getFilePath(file);
     if (!fs.existsSync(filePath)) {
       for (const fallbackDir of [FALLBACK_DIST_DIR, FALLBACK_PUBLIC_DIR]) {
@@ -325,7 +343,7 @@ function readData<T>(file: string, fallback: T): T {
           const rawFallback = fs.readFileSync(bundledPath, 'utf-8');
           const parsedFallback = JSON.parse(rawFallback) as T;
           try {
-            fs.writeFileSync(filePath, JSON.stringify(parsedFallback, null, 2), 'utf-8');
+            fs.writeFileSync(getWritableFilePath(file), JSON.stringify(parsedFallback, null, 2), 'utf-8');
           } catch {
             // Read-only filesystem in serverless/container environments is fine
           }
@@ -333,7 +351,7 @@ function readData<T>(file: string, fallback: T): T {
         }
       }
       try {
-        fs.writeFileSync(filePath, JSON.stringify(fallback, null, 2), 'utf-8');
+        fs.writeFileSync(getWritableFilePath(file), JSON.stringify(fallback, null, 2), 'utf-8');
       } catch {
         // Ignore write error on read-only FS
       }
@@ -349,7 +367,7 @@ function readData<T>(file: string, fallback: T): T {
 
 function writeData<T>(file: string, data: T): void {
   try {
-    const filePath = getFilePath(file);
+    const filePath = getWritableFilePath(file);
     const tempPath = `${filePath}.${Date.now()}.tmp`;
     fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf-8');
     fs.renameSync(tempPath, filePath);
@@ -452,10 +470,122 @@ interface StoredAdminCredential {
   hashAlgorithm?: 'scrypt' | 'pbkdf2';
   role: 'admin';
   setupPending?: boolean;
+  tokenVersion?: number;
   createdAt: string;
   updatedAt?: string;
   passwordChangedAt?: string | null;
   envSeedDigest?: string | null;
+}
+
+const revokedTokens = new Set<string>();
+let fallbackEphemeralSecret: string | null = null;
+
+function getSessionSigningSecret(): string {
+  const envSecret = process.env.SESSION_SECRET?.trim();
+  if (envSecret && envSecret.length >= 16) return envSecret;
+
+  const seedParts = [
+    process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '',
+    process.env.ADMIN_PASSWORD_HASH || process.env.ADMIN_PASSWORD || '',
+    SINGLE_ADMIN_EMAIL
+  ].filter(Boolean);
+
+  if (seedParts.length >= 2) {
+    return crypto.createHash('sha256').update(seedParts.join('|')).digest('hex');
+  }
+
+  const secretFile = getWritableFilePath('.session_secret');
+  try {
+    if (fs.existsSync(secretFile)) {
+      const saved = fs.readFileSync(secretFile, 'utf-8').trim();
+      if (saved.length >= 32) return saved;
+    }
+    if (!fallbackEphemeralSecret) {
+      fallbackEphemeralSecret = crypto.randomBytes(32).toString('hex');
+      fs.writeFileSync(secretFile, fallbackEphemeralSecret, { encoding: 'utf-8', mode: 0o600 });
+    }
+  } catch {
+    if (!fallbackEphemeralSecret) {
+      fallbackEphemeralSecret = crypto.randomBytes(32).toString('hex');
+    }
+  }
+  return fallbackEphemeralSecret;
+}
+
+function getAdminTokenVersion(): number {
+  const cred = getStoredAdminCredentials()[SINGLE_ADMIN_EMAIL];
+  return Number(cred?.tokenVersion || 1);
+}
+
+function issueAdminSessionToken(): { token: string; expiresAt: number } {
+  const now = Date.now();
+  const expiresAt = now + 8 * 60 * 60 * 1000;
+  const payload = {
+    email: SINGLE_ADMIN_EMAIL,
+    role: 'admin' as const,
+    iat: now,
+    exp: expiresAt,
+    v: getAdminTokenVersion(),
+    jti: crypto.randomBytes(8).toString('hex')
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSigningSecret())
+    .update(payloadB64)
+    .digest('hex');
+  const token = `${payloadB64}.${sig}`;
+  activeSessions.set(token, {
+    email: SINGLE_ADMIN_EMAIL,
+    role: 'admin',
+    createdAt: now,
+    expiresAt
+  });
+  return { token, expiresAt };
+}
+
+function verifyAdminSessionToken(token: string): boolean {
+  if (!token || revokedTokens.has(token)) return false;
+
+  const memSession = activeSessions.get(token);
+  if (memSession) {
+    if (memSession.role !== 'admin' || memSession.email !== SINGLE_ADMIN_EMAIL) return false;
+    if (Date.now() > memSession.expiresAt) {
+      activeSessions.delete(token);
+      return false;
+    }
+    memSession.expiresAt = Date.now() + 8 * 60 * 60 * 1000;
+    return true;
+  }
+
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payloadB64, sigHex] = parts;
+  if (!payloadB64 || !sigHex) return false;
+
+  try {
+    const expectedSig = crypto
+      .createHmac('sha256', getSessionSigningSecret())
+      .update(payloadB64)
+      .digest('hex');
+    const candBuf = Buffer.from(sigHex, 'hex');
+    const expBuf = Buffer.from(expectedSig, 'hex');
+    if (candBuf.length !== expBuf.length || !crypto.timingSafeEqual(candBuf, expBuf)) {
+      return false;
+    }
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8'));
+    if (
+      payload?.role !== 'admin' ||
+      payload?.email !== SINGLE_ADMIN_EMAIL ||
+      typeof payload?.exp !== 'number' ||
+      Date.now() > payload.exp ||
+      Number(payload?.v || 1) < getAdminTokenVersion()
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function getStoredAdminCredentials(): Record<string, StoredAdminCredential> {
@@ -705,19 +835,10 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
   }
 
   const token = authHeader.substring(7).trim();
-  const session = activeSessions.get(token);
-
-  if (!session || session.role !== 'admin' || session.email !== SINGLE_ADMIN_EMAIL) {
+  if (!verifyAdminSessionToken(token)) {
     return res.status(401).json({ error: 'Unauthorized: Invalid or expired session.' });
   }
 
-  if (Date.now() > session.expiresAt) {
-    activeSessions.delete(token);
-    return res.status(401).json({ error: 'Session expired. Please log in again.' });
-  }
-
-  // Extend sliding session expiration (up to 8 hours max)
-  session.expiresAt = Date.now() + 8 * 60 * 60 * 1000;
   next();
 }
 
@@ -1322,10 +1443,7 @@ app.get('/api/products', async (req: Request, res: Response) => {
   let isAdmin = false;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.substring(7).trim();
-    const session = activeSessions.get(token);
-    if (session && Date.now() <= session.expiresAt) {
-      isAdmin = true;
-    }
+    isAdmin = verifyAdminSessionToken(token);
   }
 
   const sanitizedProducts = products.map(p => {
@@ -1720,9 +1838,9 @@ app.post('/api/upload/image', requireAdminAuth, async (req: Request, res: Respon
     }
 
     const secureFilename = `prod_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.webp`;
-    const targetFilePath = path.join(UPLOADS_DIR, secureFilename);
+    const targetFilePath = path.join(WRITABLE_UPLOADS_DIR, secureFilename);
 
-    if (!targetFilePath.startsWith(UPLOADS_DIR)) {
+    if (!targetFilePath.startsWith(WRITABLE_UPLOADS_DIR)) {
       return res.status(400).json({ error: 'Invalid file destination path.' });
     }
 
@@ -1756,7 +1874,11 @@ app.post('/api/upload/image', requireAdminAuth, async (req: Request, res: Respon
             .getPublicUrl(secureFilename);
 
           // Save local copy as backup
-          fs.writeFileSync(targetFilePath, processedBuffer);
+          try {
+            fs.writeFileSync(targetFilePath, processedBuffer);
+          } catch {
+            // Non-fatal in serverless environments
+          }
 
           return res.json({
             success: true,
@@ -2129,10 +2251,24 @@ app.patch('/api/orders/:id/status', requireAdminAuth, async (req: Request, res: 
 
 // ----------------- ADMIN AUTHENTICATION, SESSIONS & PASSWORD MANAGEMENT -----------------
 // Returns only whether initial admin setup is still required (never exposes emails or credentials)
-app.get('/api/admin/auth-status', (_req: Request, res: Response) => {
-  res.json({
-    setupRequired: isAdminSetupRequired()
-  });
+app.get('/api/admin/auth-status', async (_req: Request, res: Response) => {
+  let setupRequired = isAdminSetupRequired();
+
+  if (setupRequired && IS_SERVERLESS && isServerSupabaseConfigured() && supabaseServer) {
+    try {
+      const { data: userList } = await supabaseServer.auth.admin.listUsers();
+      const claimedUser = (userList?.users || []).find(
+        u => u.email?.toLowerCase() === SINGLE_ADMIN_EMAIL && u.user_metadata?.claimed === true
+      );
+      if (claimedUser) {
+        setupRequired = false;
+      }
+    } catch {
+      // Keep local setupRequired flag if Supabase Auth query fails
+    }
+  }
+
+  res.json({ setupRequired });
 });
 
 // One-time first-run setup when no env password or stored credential exists (locks permanently once claimed)
@@ -2154,13 +2290,16 @@ app.post('/api/admin/claim', async (req: Request, res: Response) => {
     return res.status(400).json({ error: policyError });
   }
 
+  const existing = getSingleAdminCredential();
+  const nextVersion = Number(existing?.tokenVersion || 1) + 1;
   const hashed = hashPasswordScrypt(password);
   const creds: Record<string, StoredAdminCredential> = {
     [SINGLE_ADMIN_EMAIL]: {
       email: SINGLE_ADMIN_EMAIL,
       ...hashed,
       role: 'admin',
-      createdAt: new Date().toISOString(),
+      tokenVersion: nextVersion,
+      createdAt: existing?.createdAt || new Date().toISOString(),
       passwordChangedAt: new Date().toISOString(),
       envSeedDigest: null
     }
@@ -2175,13 +2314,16 @@ app.post('/api/admin/claim', async (req: Request, res: Response) => {
       );
       let targetUserId = adminUser?.id;
       if (adminUser) {
-        await supabaseServer.auth.admin.updateUserById(adminUser.id, { password });
+        await supabaseServer.auth.admin.updateUserById(adminUser.id, {
+          password,
+          user_metadata: { role: 'admin', full_name: 'Mama Sam Administrator', claimed: true }
+        });
       } else {
         const { data: created } = await supabaseServer.auth.admin.createUser({
           email: SINGLE_ADMIN_EMAIL,
           password,
           email_confirm: true,
-          user_metadata: { role: 'admin', full_name: 'Mama Sam Administrator' }
+          user_metadata: { role: 'admin', full_name: 'Mama Sam Administrator', claimed: true }
         });
         targetUserId = created?.user?.id;
       }
@@ -2203,15 +2345,7 @@ app.post('/api/admin/claim', async (req: Request, res: Response) => {
 
   activeSessions.clear();
 
-  const token = crypto.randomBytes(32).toString('hex');
-  const now = Date.now();
-  const expiresAt = now + 8 * 60 * 60 * 1000;
-  activeSessions.set(token, {
-    email: SINGLE_ADMIN_EMAIL,
-    role: 'admin',
-    createdAt: now,
-    expiresAt
-  });
+  const { token, expiresAt } = issueAdminSessionToken();
 
   return res.json({
     success: true,
@@ -2256,7 +2390,7 @@ app.post('/api/admin/login', async (req: Request, res: Response) => {
     if (localCheck.valid) {
       authSucceeded = true;
     } else if (
-      !isAdminSetupRequired() &&
+      (!isAdminSetupRequired() || IS_SERVERLESS) &&
       !localCheck.matchedEntry?.passwordChangedAt &&
       isServerSupabaseConfigured() &&
       supabaseServer
@@ -2298,15 +2432,7 @@ app.post('/api/admin/login', async (req: Request, res: Response) => {
     delete lockoutMap[clientIp];
     saveLockoutMap(lockoutMap);
 
-    const token = crypto.randomBytes(32).toString('hex');
-    const expiresAt = now + 8 * 60 * 60 * 1000;
-
-    activeSessions.set(token, {
-      email: SINGLE_ADMIN_EMAIL,
-      role: 'admin',
-      createdAt: now,
-      expiresAt
-    });
+    const { token, expiresAt } = issueAdminSessionToken();
 
     return res.json({
       success: true,
@@ -2384,11 +2510,13 @@ app.post('/api/admin/change-password', requireAdminAuth, async (req: Request, re
 
   const hashed = hashPasswordScrypt(newPassword);
   const existing = getSingleAdminCredential();
+  const nextVersion = Number(existing?.tokenVersion || 1) + 1;
   const updatedCreds: Record<string, StoredAdminCredential> = {
     [SINGLE_ADMIN_EMAIL]: {
       email: SINGLE_ADMIN_EMAIL,
       ...hashed,
       role: 'admin',
+      tokenVersion: nextVersion,
       createdAt: existing?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       passwordChangedAt: new Date().toISOString(),
@@ -2406,7 +2534,8 @@ app.post('/api/admin/change-password', requireAdminAuth, async (req: Request, re
       );
       if (adminUser) {
         await supabaseServer.auth.admin.updateUserById(adminUser.id, {
-          password: newPassword
+          password: newPassword,
+          user_metadata: { role: 'admin', full_name: 'Mama Sam Administrator', claimed: true }
         });
       }
     } catch (sbErr: any) {
@@ -2457,6 +2586,7 @@ app.post('/api/admin/logout', (req: Request, res: Response) => {
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.substring(7).trim();
     activeSessions.delete(token);
+    revokedTokens.add(token);
   }
   res.json({ success: true, message: 'Logged out successfully.' });
 });
@@ -2582,7 +2712,7 @@ function getVapidKeys(): VapidKeyPair {
     return cachedVapidKeys;
   }
 
-  const keyFile = path.join(DATA_DIR, '.vapid_keys.json');
+  const keyFile = getWritableFilePath('.vapid_keys.json');
   if (fs.existsSync(keyFile)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(keyFile, 'utf-8'));
@@ -2948,6 +3078,11 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-});
+if (!IS_SERVERLESS) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+  });
+}
+
+export { app };
+export default app;
