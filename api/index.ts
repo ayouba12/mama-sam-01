@@ -1,3 +1,3 @@
-import app from '../server.ts';
+import apiHandler from './_handler.ts';
 
-export default app;
+export default apiHandler;

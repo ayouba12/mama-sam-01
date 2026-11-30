@@ -32,7 +32,8 @@ import {
   Bell,
   Send,
   Volume2,
-  VolumeX
+  VolumeX,
+  RefreshCw
 } from 'lucide-react';
 import { Product, Order, OrderStatus, StoreSettings, ProductCategory } from '../types';
 import { ImageUploadDropzone } from './ImageUploadDropzone';
@@ -115,6 +116,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authSetupRequired, setAuthSetupRequired] = useState(false);
   const [authApiUnavailable, setAuthApiUnavailable] = useState(false);
+  const [authApiErrorDetail, setAuthApiErrorDetail] = useState('');
+  const [authChecking, setAuthChecking] = useState(false);
   const [claimPasswordInput, setClaimPasswordInput] = useState('');
   const [claimConfirmInput, setClaimConfirmInput] = useState('');
   const [adminUser, setAdminUser] = useState<any>(() => inMemoryAdminUser);
@@ -298,23 +301,41 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (!isOpen) return;
 
     if (!inMemoryAdminToken) {
-      setAuthApiUnavailable(false);
-      fetch('/api/admin/auth-status', { headers: { Accept: 'application/json' } })
-        .then(async (r) => {
-          const parsed = await safeReadJson<{ setupRequired?: boolean }>(r);
-          if (!r.ok || !parsed.ok || !parsed.data || typeof parsed.data.setupRequired !== 'boolean') {
-            setAuthApiUnavailable(true);
-            return;
-          }
-          setAuthSetupRequired(parsed.data.setupRequired);
-        })
-        .catch(() => {
-          setAuthApiUnavailable(true);
-        });
+      checkBackendAuthStatus();
     } else {
       fetchDashboardData(inMemoryAdminToken);
     }
   }, [isOpen]);
+
+  const checkBackendAuthStatus = async () => {
+    setAuthApiUnavailable(false);
+    setAuthApiErrorDetail('');
+    setAuthChecking(true);
+    try {
+      const r = await fetch('/api/admin/auth-status', {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store'
+      });
+      const parsed = await safeReadJson<{ setupRequired?: boolean }>(r);
+      if (!r.ok || !parsed.ok || !parsed.data || typeof parsed.data.setupRequired !== 'boolean') {
+        setAuthApiUnavailable(true);
+        if (r.status === 404) {
+          setAuthApiErrorDetail('HTTP 404: endpoint API non trovato nella distribuzione corrente.');
+        } else if (r.status >= 500) {
+          setAuthApiErrorDetail(`HTTP ${r.status}: la funzione API ha restituito un errore di avvio.`);
+        } else {
+          setAuthApiErrorDetail('Risposta non JSON dal server (/api/admin/auth-status).');
+        }
+        return;
+      }
+      setAuthSetupRequired(parsed.data.setupRequired);
+    } catch {
+      setAuthApiUnavailable(true);
+      setAuthApiErrorDetail('Connessione di rete non riuscita verso /api/admin.');
+    } finally {
+      setAuthChecking(false);
+    }
+  };
 
   // Unlock Web Audio on first user interaction inside the open admin panel
   useEffect(() => {
@@ -1035,11 +1056,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </p>
 
               {authApiUnavailable && (
-                <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs text-left flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                  <span>
-                    Il servizio di autenticazione backend (<code>/api/admin</code>) non risponde su questo host. Verifica che la distribuzione includa le funzioni API o il server Node.
-                  </span>
+                <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs text-left space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p>
+                        Il servizio di autenticazione backend (<code>/api/admin</code>) non risponde su questo host. Verifica che la distribuzione includa le funzioni API o il server Node.
+                      </p>
+                      {authApiErrorDetail && (
+                        <p className="text-[11px] font-semibold text-amber-800">{authApiErrorDetail}</p>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={checkBackendAuthStatus}
+                    disabled={authChecking}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold text-[11px] transition-colors disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${authChecking ? 'animate-spin' : ''}`} />
+                    {authChecking ? 'Verifica in corso...' : 'Riprova connessione'}
+                  </button>
                 </div>
               )}
 

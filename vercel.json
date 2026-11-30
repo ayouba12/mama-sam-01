@@ -1,13 +1,25 @@
 {
   "functions": {
-    "api/index.ts": {
-      "includeFiles": "{data/**,public/fallback-data/**,supabase/**}"
+    "api/**/*.ts": {
+      "includeFiles": "{data/**,public/fallback-data/**,supabase/**}",
+      "maxDuration": 30
     }
   },
+  "headers": [
+    {
+      "source": "/api/admin/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store, no-cache, must-revalidate"
+        }
+      ]
+    }
+  ],
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "/api/index"
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
     }
   ]
 }

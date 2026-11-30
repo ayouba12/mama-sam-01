@@ -1,7 +1,9 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 
-dotenv.config({ override: true });
+if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  dotenv.config({ override: false });
+}
 
 function normalizeSupabaseUrl(raw?: string): string {
   if (!raw) return '';

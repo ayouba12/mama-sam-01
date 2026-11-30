@@ -4,13 +4,11 @@ import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { createRequire } from 'module';
-import sharp from 'sharp';
 import compression from 'compression';
 import dotenv from 'dotenv';
+import * as webpushNs from 'web-push';
 
-const require = createRequire(import.meta.url);
-const webpush = require('web-push') as typeof import('web-push');
+const webpush = ((webpushNs as any).default || webpushNs) as typeof import('web-push');
 import { 
   supabaseServer, 
   isServerSupabaseConfigured, 
@@ -20,10 +18,65 @@ import {
   toFrontendOrder
 } from './server/supabaseClient.ts';
 
-dotenv.config({ override: true });
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+if (!IS_SERVERLESS) {
+  dotenv.config({ override: false });
+}
+
+function resolveProjectRoot(): string {
+  try {
+    if (typeof import.meta !== 'undefined' && import.meta.url) {
+      return path.dirname(fileURLToPath(import.meta.url));
+    }
+  } catch {
+    // Ignore when bundled into CommonJS where import.meta.url is undefined
+  }
+  if (typeof __dirname === 'string' && __dirname) {
+    if (fs.existsSync(path.join(__dirname, 'data')) || fs.existsSync(path.join(__dirname, 'public'))) {
+      return __dirname;
+    }
+    const parent = path.resolve(__dirname, '..');
+    if (fs.existsSync(path.join(parent, 'data')) || fs.existsSync(path.join(parent, 'public'))) {
+      return parent;
+    }
+  }
+  return process.cwd();
+}
+
+const __dirname = resolveProjectRoot();
+
+let cachedSharp: any | null | undefined;
+async function getSharp(): Promise<any | null> {
+  if (cachedSharp !== undefined) return cachedSharp;
+  try {
+    const sharpSpec = 'sharp';
+    const mod = await import(sharpSpec);
+    cachedSharp = mod.default || mod;
+  } catch (err: any) {
+    console.warn('Sharp image processor unavailable, using raw raster fallback:', err?.message || err);
+    cachedSharp = null;
+  }
+  return cachedSharp;
+}
+
+function detectSafeRasterMime(buffer: Buffer): { mime: string; ext: string } | null {
+  if (buffer.length < 12) return null;
+  if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) {
+    return { mime: 'image/jpeg', ext: 'jpg' };
+  }
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) {
+    return { mime: 'image/png', ext: 'png' };
+  }
+  if (buffer.slice(0, 4).toString() === 'RIFF' && buffer.slice(8, 12).toString() === 'WEBP') {
+    return { mime: 'image/webp', ext: 'webp' };
+  }
+  const ftypBrand = buffer.slice(4, 12).toString();
+  if (ftypBrand.startsWith('ftypavif') || ftypBrand.startsWith('ftypavis')) {
+    return { mime: 'image/avif', ext: 'avif' };
+  }
+  return null;
+}
 
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -45,15 +98,24 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// Enable gzip compression for fast mobile & desktop API/asset delivery
-app.use(compression({ threshold: 1024 }));
+// Enable gzip compression outside serverless CDNs (Vercel handles edge compression natively)
+if (!IS_SERVERLESS) {
+  app.use(compression({ threshold: 1024 }));
+}
+
+// Mark already-parsed request bodies in serverless runtimes so body-parser does not wait on a consumed stream
+app.use((req: Request & { _body?: boolean }, _res: Response, next: NextFunction) => {
+  if (req.body !== undefined && req._body === undefined) {
+    req._body = true;
+  }
+  next();
+});
 
 // Request body limits to prevent resource exhaustion attacks
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 
 // Paths & Storage Directories (supports read-only serverless runtimes via /tmp fallback)
-const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 const DATA_DIR = path.resolve(__dirname, 'data');
 const WRITABLE_DATA_DIR = IS_SERVERLESS ? path.join(os.tmpdir(), 'mamasam-data') : DATA_DIR;
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
@@ -242,11 +304,24 @@ app.get('/api/image', async (req: Request, res: Response) => {
       return res.sendFile(cachedFile);
     }
 
+    const sharpFn = await getSharp();
+    if (!sharpFn) {
+      const rawBuffer = source.filePath ? fs.readFileSync(source.filePath) : source.buffer!;
+      const detected = detectSafeRasterMime(rawBuffer);
+      if (!detected) {
+        return res.status(415).json({ error: 'Unsupported image format' });
+      }
+      res.setHeader('Content-Type', detected.mime);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Vary', 'Accept');
+      return res.send(rawBuffer);
+    }
+
     let pending = imgInFlight.get(cacheHash);
     if (!pending) {
       pending = runWithSharpLimit(async () => {
         const inputData = source.filePath ? fs.readFileSync(source.filePath) : source.buffer!;
-        const pipeline = sharp(inputData).rotate().resize({
+        const pipeline = sharpFn(inputData).rotate().resize({
           width,
           withoutEnlargement: true,
           fit: 'inside'
@@ -438,7 +513,7 @@ function getClientIp(req: Request): string {
   if (typeof forwarded === 'string') {
     return forwarded.split(',')[0].trim();
   }
-  return req.socket.remoteAddress || 'unknown';
+  return req.socket?.remoteAddress || 'unknown';
 }
 
 const SINGLE_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'limnalione39@gmail.com').trim().toLowerCase();
@@ -1813,49 +1888,57 @@ app.post('/api/upload/image', requireAdminAuth, async (req: Request, res: Respon
     }
 
     // Security Check 2: Actual Magic Byte validation (JPEG, PNG, WebP, AVIF)
-    const isJpeg = buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF;
-    const isPng = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47;
-    const isWebp = buffer.slice(0, 4).toString() === 'RIFF' && buffer.slice(8, 12).toString() === 'WEBP';
-    const ftypBrand = buffer.slice(4, 12).toString();
-    const isAvif = ftypBrand.startsWith('ftypavif') || ftypBrand.startsWith('ftypavis');
-
-    if (!isJpeg && !isPng && !isWebp && !isAvif) {
+    const verifiedRaster = detectSafeRasterMime(buffer);
+    if (!verifiedRaster) {
       return res.status(400).json({
         error: 'Invalid file format. Only authentic raster images (JPEG, PNG, WebP, AVIF) are accepted. SVG, HTML, and executables are rejected.'
       });
     }
 
-    // Security Check 3: Re-encode with Sharp to strip EXIF, metadata, GPS, and malicious payloads
-    const imagePipeline = sharp(buffer);
-    const metadata = await imagePipeline.metadata();
+    // Security Check 3: Re-encode with Sharp when available to strip EXIF, metadata, GPS, and malicious payloads
+    const sharpFn = await getSharp();
+    let processedBuffer = buffer;
+    let outputFormat = verifiedRaster.ext;
+    let outputMime = verifiedRaster.mime;
+    let outWidth: number | undefined;
+    let outHeight: number | undefined;
 
-    if (!metadata.width || !metadata.height) {
-      return res.status(400).json({ error: 'Could not decode image dimensions.' });
+    if (sharpFn) {
+      const imagePipeline = sharpFn(buffer);
+      const metadata = await imagePipeline.metadata();
+
+      if (!metadata.width || !metadata.height) {
+        return res.status(400).json({ error: 'Could not decode image dimensions.' });
+      }
+
+      if (metadata.width > 4096 || metadata.height > 4096) {
+        return res.status(400).json({ error: 'Image dimensions exceed maximum allowed resolution (4096x4096px).' });
+      }
+
+      processedBuffer = await imagePipeline
+        .rotate()
+        .resize({
+          width: 1200,
+          height: 1200,
+          fit: 'inside',
+          withoutEnlargement: true
+        })
+        .webp({ quality: 84, effort: 4 })
+        .toBuffer();
+
+      const outMeta = await sharpFn(processedBuffer).metadata();
+      outputFormat = 'webp';
+      outputMime = 'image/webp';
+      outWidth = outMeta.width;
+      outHeight = outMeta.height;
     }
 
-    if (metadata.width > 4096 || metadata.height > 4096) {
-      return res.status(400).json({ error: 'Image dimensions exceed maximum allowed resolution (4096x4096px).' });
-    }
+    const secureFilename = `prod_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.${outputFormat}`;
+    const targetFilePath = path.resolve(WRITABLE_UPLOADS_DIR, secureFilename);
 
-    const secureFilename = `prod_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.webp`;
-    const targetFilePath = path.join(WRITABLE_UPLOADS_DIR, secureFilename);
-
-    if (!targetFilePath.startsWith(WRITABLE_UPLOADS_DIR)) {
+    if (!isConfinedWithin(targetFilePath, WRITABLE_UPLOADS_DIR)) {
       return res.status(400).json({ error: 'Invalid file destination path.' });
     }
-
-    const processedBuffer = await imagePipeline
-      .rotate()
-      .resize({
-        width: 1200,
-        height: 1200,
-        fit: 'inside',
-        withoutEnlargement: true
-      })
-      .webp({ quality: 84, effort: 4 })
-      .toBuffer();
-
-    const outMeta = await sharp(processedBuffer).metadata();
 
     // 1. If Supabase Storage is configured, upload directly to 'product-images' bucket
     if (isServerSupabaseConfigured() && supabaseServer) {
@@ -1863,7 +1946,7 @@ app.post('/api/upload/image', requireAdminAuth, async (req: Request, res: Respon
         const { error: sbStorageErr } = await supabaseServer.storage
           .from('product-images')
           .upload(secureFilename, processedBuffer, {
-            contentType: 'image/webp',
+            contentType: outputMime,
             cacheControl: '31536000',
             upsert: true
           });
@@ -1885,11 +1968,11 @@ app.post('/api/upload/image', requireAdminAuth, async (req: Request, res: Respon
             url: pubData.publicUrl,
             filename: secureFilename,
             storage: 'supabase',
-            format: 'webp',
-            width: outMeta.width,
-            height: outMeta.height,
+            format: outputFormat,
+            width: outWidth,
+            height: outHeight,
             sizeBytes: processedBuffer.length,
-            originalName: typeof filename === 'string' ? path.basename(filename).substring(0, 50) : 'upload.webp'
+            originalName: typeof filename === 'string' ? path.basename(filename).substring(0, 50) : `upload.${outputFormat}`
           });
         } else {
           console.warn('Supabase storage upload error, saving to local disk:', sbStorageErr);
@@ -1908,11 +1991,11 @@ app.post('/api/upload/image', requireAdminAuth, async (req: Request, res: Respon
       url: publicUrl,
       filename: secureFilename,
       storage: 'local',
-      format: 'webp',
-      width: outMeta.width,
-      height: outMeta.height,
+      format: outputFormat,
+      width: outWidth,
+      height: outHeight,
       sizeBytes: processedBuffer.length,
-      originalName: typeof filename === 'string' ? path.basename(filename).substring(0, 50) : 'upload.webp'
+      originalName: typeof filename === 'string' ? path.basename(filename).substring(0, 50) : `upload.${outputFormat}`
     });
   } catch (err: any) {
     console.error('Image processing failure:', err);
@@ -1923,9 +2006,9 @@ app.post('/api/upload/image', requireAdminAuth, async (req: Request, res: Respon
 // Delete specific uploaded image (Protected admin action)
 app.delete('/api/upload/image/:filename', requireAdminAuth, async (req: Request, res: Response) => {
   const safeFilename = path.basename(req.params.filename);
-  const targetPath = path.join(UPLOADS_DIR, safeFilename);
+  const targetPath = path.resolve(UPLOADS_DIR, safeFilename);
 
-  if (!targetPath.startsWith(UPLOADS_DIR)) {
+  if (!isConfinedWithin(targetPath, UPLOADS_DIR)) {
     return res.status(400).json({ error: 'Invalid path.' });
   }
 
@@ -3001,41 +3084,9 @@ app.all('/api/*', (_req: Request, res: Response) => {
 // ----------------- VITE / STATIC SERVING -----------------
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer } = await import('vite');
-    const vite = await createServer({
-      server: { 
-        middlewareMode: true,
-        hmr: false,
-        ws: false,
-        watch: null
-      },
-      appType: 'spa'
-    });
-
-    // Prevent /@vite/client from dialing an unavailable :24678 HMR WebSocket
-    // in middlewareMode while keeping CSS style injection and Vite exports intact.
-    app.get('/@vite/client', async (_req: Request, res: Response, next: NextFunction) => {
-      try {
-        const result = await vite.transformRequest('/@vite/client');
-        if (!result?.code) return next();
-        const safeCode = result.code
-          .replace(
-            'transport.connect(createHMRHandler(handleMessage));',
-            '/* HMR WebSocket disabled */'
-          )
-          .replace(
-            /else throw new SendBeforeConnectError\(["']send was called before connect["']\);?/,
-            'else return;'
-          );
-        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-cache');
-        return res.send(safeCode);
-      } catch {
-        return next();
-      }
-    });
-
-    app.use(vite.middlewares);
+    const devVitePath = './server/' + 'devVite.ts';
+    const { attachDevViteMiddleware } = await import(devVitePath);
+    await attachDevViteMiddleware(app);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use('/assets', express.static(path.join(distPath, 'assets'), {
