@@ -565,12 +565,15 @@ function getSessionSigningSecret(): string {
 
   const seedParts = [
     process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '',
+    process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '',
+    process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '',
     process.env.ADMIN_PASSWORD_HASH || process.env.ADMIN_PASSWORD || '',
+    process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || '',
     SINGLE_ADMIN_EMAIL
   ].filter(Boolean);
 
-  if (seedParts.length >= 2) {
-    return crypto.createHash('sha256').update(seedParts.join('|')).digest('hex');
+  if (IS_SERVERLESS || seedParts.length >= 2) {
+    return crypto.createHash('sha256').update(`${seedParts.join('|')}|mamasam-session-v1`).digest('hex');
   }
 
   const secretFile = getWritableFilePath('.session_secret');

@@ -102,6 +102,8 @@ function emitRealtimeEvent(payload: RealtimePayload): void {
 }
 
 const revokedCustomerTokens = new Set<string>();
+const deletedCustomerIds = new Set<string>();
+const suspendedCustomerIds = new Set<string>();
 const consumedChallengeIds = new Set<string>();
 const otpRateMap = new Map<string, { count: number; windowStart: number; lastSentAt: number }>();
 
@@ -181,7 +183,8 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
     writeData,
     requireAdminAuth,
     getSessionSigningSecret,
-    getClientIp
+    getClientIp,
+    IS_SERVERLESS
   } = deps;
 
   // ----------------- DATA LOAD / SAVE WITH SUPABASE DUAL-SYNC -----------------
@@ -202,8 +205,13 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
     return readData<CustomerRecord[]>('customers.json', []);
   }
 
-  async function findCustomerById(customerId: string): Promise<CustomerRecord | null> {
-    if (!customerId || !customerId.startsWith('cus-')) return null;
+  async function findCustomerByIdDetailed(
+    customerId: string
+  ): Promise<{ customer: CustomerRecord | null; supabaseTableReady: boolean }> {
+    if (!customerId || !customerId.startsWith('cus-')) {
+      return { customer: null, supabaseTableReady: false };
+    }
+    let supabaseTableReady = false;
     if (isServerSupabaseConfigured() && supabaseServer) {
       try {
         const { data, error } = await supabaseServer
@@ -211,15 +219,26 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
           .select('*')
           .eq('id', customerId)
           .maybeSingle();
-        if (!error && data) {
-          return toFrontendCustomer(data);
+        if (!error) {
+          supabaseTableReady = true;
+          if (data) {
+            return { customer: toFrontendCustomer(data), supabaseTableReady: true };
+          }
         }
       } catch {
-        // Fallback
+        // Table not ready or unreachable -> fallback to local JSON
       }
     }
     const list = readData<CustomerRecord[]>('customers.json', []);
-    return list.find(c => c.id === customerId) || null;
+    return {
+      customer: list.find(c => c.id === customerId) || null,
+      supabaseTableReady
+    };
+  }
+
+  async function findCustomerById(customerId: string): Promise<CustomerRecord | null> {
+    const res = await findCustomerByIdDetailed(customerId);
+    return res.customer;
   }
 
   async function findCustomerByPhone(normalizedPhone: string): Promise<CustomerRecord | null> {
@@ -457,6 +476,9 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
       role: 'customer' as const,
       customerId: customer.id,
       phone: customer.phone,
+      displayName: customer.displayName || '',
+      phoneVerifiedAt: customer.phoneVerifiedAt,
+      createdAt: customer.createdAt,
       iat: now,
       exp: expiresAt,
       v: customer.tokenVersion || 1,
@@ -501,15 +523,52 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
         return null;
       }
 
-      const customer = await findCustomerById(payload.customerId);
-      if (!customer || customer.role !== 'customer' || customer.status !== 'active') {
-        return null;
-      }
-      if (Number(payload.v || 1) < Number(customer.tokenVersion || 1)) {
+      if (deletedCustomerIds.has(payload.customerId) || suspendedCustomerIds.has(payload.customerId)) {
         return null;
       }
 
-      return customer;
+      const { customer, supabaseTableReady } = await findCustomerByIdDetailed(payload.customerId);
+      if (customer) {
+        if (customer.role !== 'customer' || customer.status !== 'active') {
+          return null;
+        }
+        if (Number(payload.v || 1) < Number(customer.tokenVersion || 1)) {
+          return null;
+        }
+        return customer;
+      }
+
+      // If PostgreSQL customers table IS live and returned zero rows, this account was deleted
+      if (supabaseTableReady) {
+        return null;
+      }
+
+      // In multi-instance serverless without a migrated PostgreSQL table yet, /tmp storage is container-local:
+      // rehydrate the verified customer from the cryptographically signed HMAC token payload.
+      if (IS_SERVERLESS && typeof payload.phone === 'string' && payload.phone.startsWith('+')) {
+        const nowIso = new Date().toISOString();
+        const hydrated: CustomerRecord = {
+          id: payload.customerId,
+          phone: payload.phone,
+          phoneRaw: payload.phone,
+          displayName: typeof payload.displayName === 'string' ? payload.displayName : '',
+          role: 'customer',
+          status: 'active',
+          tokenVersion: Number(payload.v || 1),
+          phoneVerifiedAt: typeof payload.phoneVerifiedAt === 'string' ? payload.phoneVerifiedAt : nowIso,
+          lastLoginAt: nowIso,
+          createdAt: typeof payload.createdAt === 'string' ? payload.createdAt : nowIso,
+          updatedAt: nowIso
+        };
+        const list = readData<CustomerRecord[]>('customers.json', []);
+        if (!list.some(c => c.id === hydrated.id)) {
+          list.unshift(hydrated);
+          writeData('customers.json', list);
+        }
+        return hydrated;
+      }
+
+      return null;
     } catch {
       return null;
     }
@@ -1454,6 +1513,7 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
       await saveCustomerRecord(updated);
 
       if (nextStatus === 'suspended') {
+        suspendedCustomerIds.add(updated.id);
         emitRealtimeEvent({
           target: 'customer',
           customerId: updated.id,
@@ -1461,6 +1521,7 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
           data: { status: 'suspended' }
         });
       } else {
+        suspendedCustomerIds.delete(updated.id);
         await createNotification({
           customerId: updated.id,
           type: 'account_update',
@@ -1483,6 +1544,8 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
       if (!customer || customer.role !== 'customer') {
         return res.status(404).json({ error: 'Cliente non trovato.' });
       }
+
+      deletedCustomerIds.add(targetId);
 
       // Notify connected stream before purging
       emitRealtimeEvent({
