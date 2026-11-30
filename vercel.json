@@ -1,8 +1,8 @@
 {
+  "version": 2,
   "functions": {
-    "api/**/*.ts": {
-      "includeFiles": "{data/**,public/fallback-data/**,supabase/**}",
-      "maxDuration": 30
+    "api/index.ts": {
+      "includeFiles": "{data/**,public/fallback-data/**,supabase/**}"
     }
   },
   "headers": [
@@ -17,6 +17,10 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index?__path=/$1"
+    },
     {
       "source": "/((?!api/).*)",
       "destination": "/index.html"

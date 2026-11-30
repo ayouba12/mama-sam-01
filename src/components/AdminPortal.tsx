@@ -90,6 +90,18 @@ async function safeReadJson<T = any>(res: Response): Promise<{ ok: boolean; data
   }
 }
 
+function extractApiErrorMessage(data: any, fallback: string, httpStatus?: number): string {
+  if (httpStatus === 404) {
+    return 'Endpoint API /api/admin non trovato (HTTP 404). Assicurati che su Vercel sia distribuito l’intero repository (Root Directory principale) e non solo la cartella dist.';
+  }
+  if (!data) return fallback;
+  if (typeof data === 'string' && data.trim()) return data;
+  if (typeof data.error === 'string' && data.error.trim()) return data.error;
+  if (typeof data.error?.message === 'string' && data.error.message.trim()) return data.error.message;
+  if (typeof data.message === 'string' && data.message.trim()) return data.message;
+  return fallback;
+}
+
 interface AdminPortalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -396,11 +408,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       });
       const parsed = await safeReadJson(res);
       if (!parsed.ok || !parsed.data) {
-        throw new Error(parsed.nonJsonError || 'Risposta non valida dal server di autenticazione.');
+        setAuthApiUnavailable(true);
+        setAuthApiErrorDetail(
+          res.status === 404
+            ? 'HTTP 404: endpoint API non trovato nella distribuzione corrente.'
+            : 'Risposta non valida dal server di autenticazione.'
+        );
+        throw new Error(
+          res.status === 404
+            ? 'Endpoint API /api/admin non trovato (HTTP 404).'
+            : parsed.nonJsonError || 'Risposta non valida dal server di autenticazione.'
+        );
       }
       const data = parsed.data;
       if (!res.ok) {
-        throw new Error(data.error || 'Credenziali non valide. Verifica i dati inseriti e riprova.');
+        if (res.status === 404) {
+          setAuthApiUnavailable(true);
+          setAuthApiErrorDetail('HTTP 404: endpoint API non trovato nella distribuzione corrente.');
+        }
+        throw new Error(
+          extractApiErrorMessage(data, 'Credenziali non valide. Verifica i dati inseriti e riprova.', res.status)
+        );
       }
 
       inMemoryAdminToken = data.token;
@@ -412,7 +440,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setIsAuthenticated(true);
       fetchDashboardData(data.token);
     } catch (err: any) {
-      setAuthError(err.message || 'Credenziali non valide. Verifica i dati inseriti e riprova.');
+      setAuthError(
+        typeof err?.message === 'string' && err.message && err.message !== '[object Object]'
+          ? err.message
+          : 'Credenziali non valide. Verifica i dati inseriti e riprova.'
+      );
     } finally {
       setAuthSubmitting(false);
     }
@@ -439,11 +471,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       });
       const parsed = await safeReadJson(res);
       if (!parsed.ok || !parsed.data) {
-        throw new Error(parsed.nonJsonError || 'Impossibile contattare il server di configurazione.');
+        setAuthApiUnavailable(true);
+        throw new Error(
+          res.status === 404
+            ? 'Endpoint API /api/admin non trovato (HTTP 404).'
+            : parsed.nonJsonError || 'Impossibile contattare il server di configurazione.'
+        );
       }
       const data = parsed.data;
       if (!res.ok) {
-        throw new Error(data.error || 'Impossibile completare la configurazione iniziale.');
+        throw new Error(
+          extractApiErrorMessage(data, 'Impossibile completare la configurazione iniziale.', res.status)
+        );
       }
       inMemoryAdminToken = data.token;
       inMemoryAdminUser = data.user || null;
@@ -456,7 +495,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setIsAuthenticated(true);
       fetchDashboardData(data.token);
     } catch (err: any) {
-      setAuthError(err.message || 'Errore durante la configurazione della password.');
+      setAuthError(
+        typeof err?.message === 'string' && err.message && err.message !== '[object Object]'
+          ? err.message
+          : 'Errore durante la configurazione della password.'
+      );
     } finally {
       setAuthSubmitting(false);
     }
@@ -515,12 +558,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       if (!parsedChange.ok) {
         throw new Error(parsedChange.nonJsonError || 'Risposta non valida dal server.');
       }
-      if (res.status === 401 && data.error?.includes('Session')) {
+      const errMsg = extractApiErrorMessage(data, 'Impossibile aggiornare la password.', res.status);
+      if (res.status === 401 && errMsg.includes('Session')) {
         handleLogout();
         return;
       }
       if (!res.ok) {
-        throw new Error(data.error || 'Impossibile aggiornare la password.');
+        throw new Error(errMsg);
       }
 
       setCurrentPasswordInput('');
@@ -677,7 +721,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         throw new Error(catParsed.nonJsonError || 'Errore creazione categoria');
       }
       if (!res.ok) {
-        throw new Error(catParsed.data?.error || 'Errore creazione categoria');
+        throw new Error(extractApiErrorMessage(catParsed.data, 'Errore creazione categoria', res.status));
       }
       const newCat = catParsed.data;
       setCategoriesList(prev => [...prev, newCat]);
@@ -783,7 +827,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           throw new Error(prodParsed.nonJsonError || 'Failed to create product.');
         }
         if (!res.ok) {
-          throw new Error(prodParsed.data?.error || 'Failed to create product.');
+          throw new Error(extractApiErrorMessage(prodParsed.data, 'Failed to create product.', res.status));
         }
 
         setIsCreatingProduct(false);
@@ -804,7 +848,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           throw new Error(updParsed.nonJsonError || 'Failed to update product.');
         }
         if (!res.ok) {
-          throw new Error(updParsed.data?.error || 'Failed to update product.');
+          throw new Error(extractApiErrorMessage(updParsed.data, 'Failed to update product.', res.status));
         }
 
         setEditingProduct(null);
@@ -882,7 +926,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       }
       const data = pushParsed.data;
       if (!res.ok) {
-        throw new Error(data.error || 'Errore invio notifiche');
+        throw new Error(extractApiErrorMessage(data, 'Errore invio notifiche', res.status));
       }
       setPushFeedback(
         `Notifica elaborata: ${data.sentCount} inviate su ${data.totalTargeted} dispositivi destinatari${data.removedCount ? ` (${data.removedCount} iscrizioni scadute rimosse)` : ''}.`
