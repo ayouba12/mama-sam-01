@@ -6,7 +6,7 @@ import { OptimizedImage } from './OptimizedImage';
 
 interface RecipesSectionProps {
   recipes: Recipe[];
-  onAddBundleToCart: (recipe: Recipe) => void;
+  onAddBundleToCart: (recipe: Recipe) => number;
   onViewRecipe: (recipe: Recipe) => void;
 }
 
@@ -16,13 +16,38 @@ export const RecipesSection: React.FC<RecipesSectionProps> = ({
   onViewRecipe
 }) => {
   const [addedRecipeId, setAddedRecipeId] = useState<string | null>(null);
+  const [addedCountByRecipe, setAddedCountByRecipe] = useState<Record<string, number>>({});
+  const [unavailableRecipeId, setUnavailableRecipeId] = useState<string | null>(null);
+  const feedbackTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleAddBundle = (recipe: Recipe) => {
-    onAddBundleToCart(recipe);
-    setAddedRecipeId(recipe.id);
-    setTimeout(() => {
+    const addedCount = onAddBundleToCart(recipe);
+    if (feedbackTimerRef.current) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+
+    if (addedCount > 0) {
+      setUnavailableRecipeId(null);
+      setAddedCountByRecipe(prev => ({ ...prev, [recipe.id]: addedCount }));
+      setAddedRecipeId(recipe.id);
+      feedbackTimerRef.current = window.setTimeout(() => {
+        setAddedRecipeId(null);
+      }, 2200);
+    } else {
       setAddedRecipeId(null);
-    }, 2000);
+      setUnavailableRecipeId(recipe.id);
+      feedbackTimerRef.current = window.setTimeout(() => {
+        setUnavailableRecipeId(null);
+      }, 2200);
+    }
   };
 
   return (
@@ -46,6 +71,8 @@ export const RecipesSection: React.FC<RecipesSectionProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
           {recipes.map((recipe) => {
             const isAdded = addedRecipeId === recipe.id;
+            const isUnavailable = unavailableRecipeId === recipe.id;
+            const addedCount = addedCountByRecipe[recipe.id] || recipe.ingredients.length;
             const imgSrc = resolveImage(recipe.image);
 
             return (
@@ -132,18 +159,23 @@ export const RecipesSection: React.FC<RecipesSectionProps> = ({
                     </div>
 
                     <button
+                      type="button"
                       onClick={() => handleAddBundle(recipe)}
                       className={`w-full py-2.5 px-3 rounded-xl font-semibold text-xs transition-all flex items-center justify-center gap-1.5 active:scale-[0.98] cursor-pointer ${
                         isAdded
                           ? 'bg-emerald-600 text-white'
-                          : 'bg-[#124b2e] hover:bg-[#0e3b24] text-white shadow-2xs'
+                          : isUnavailable
+                            ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                            : 'bg-[#124b2e] hover:bg-[#0e3b24] text-white shadow-2xs'
                       }`}
                     >
                       {isAdded ? (
                         <>
                           <Check className="w-3.5 h-3.5" />
-                          <span>Aggiunto al Carrello!</span>
+                          <span>Aggiunti {addedCount} al Carrello!</span>
                         </>
+                      ) : isUnavailable ? (
+                        <span>Prodotti non disponibili</span>
                       ) : (
                         <span>Aggiungi Kit al Carrello</span>
                       )}

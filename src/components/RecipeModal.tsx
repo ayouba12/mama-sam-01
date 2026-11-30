@@ -7,7 +7,7 @@ import { OptimizedImage } from './OptimizedImage';
 interface RecipeModalProps {
   recipe: Recipe | null;
   onClose: () => void;
-  onAddBundleToCart: (recipe: Recipe) => void;
+  onAddBundleToCart: (recipe: Recipe) => number;
 }
 
 export const RecipeModal: React.FC<RecipeModalProps> = ({
@@ -20,11 +20,13 @@ export const RecipeModal: React.FC<RecipeModalProps> = ({
   if (!recipe) return null;
 
   const handleAdd = () => {
-    onAddBundleToCart(recipe);
-    setIsAdded(true);
-    setTimeout(() => {
-      setIsAdded(false);
-    }, 1500);
+    const addedCount = onAddBundleToCart(recipe);
+    if (addedCount > 0) {
+      setIsAdded(true);
+      setTimeout(() => {
+        setIsAdded(false);
+      }, 1800);
+    }
   };
 
   return (

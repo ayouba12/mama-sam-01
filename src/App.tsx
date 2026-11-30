@@ -171,14 +171,94 @@ export default function App() {
     setCart([]);
   }, []);
 
-  const handleAddBundleToCart = useCallback((recipe: Recipe) => {
-    recipe.ingredients.forEach(ing => {
-      const foundProduct = products.find(p => p.id === ing.productId);
-      if (foundProduct) {
-        handleAddToCart(foundProduct, 1);
+  const handleAddBundleToCart = useCallback((recipe: Recipe): number => {
+    const legacyFallbacks: Record<string, string[]> = {
+      'prod-11': ['prod-real-20', 'prod-real-28'],
+      'prod-5': ['prod-real-12', 'prod-real-13', 'prod-real-11'],
+      'prod-9': ['prod-real-21', 'prod-real-22'],
+      'prod-17': ['prod-real-27', 'prod-real-30'],
+      'prod-2': ['prod-real-14', 'prod-real-23'],
+      'prod-10': ['prod-real-17'],
+      'prod-8': ['prod-real-22', 'prod-real-9'],
+      'prod-26': ['prod-real-29', 'prod-real-8'],
+      'prod-30': ['prod-real-30', 'prod-real-27'],
+      'prod-18': ['prod-real-24', 'prod-real-19'],
+      'prod-24': ['prod-real-19', 'prod-real-17']
+    };
+
+    const keywordMatchers: Array<[RegExp, string[]]> = [
+      [/riso|rice/i, ['prod-real-20', 'prod-real-28', 'prod-real-15']],
+      [/yam|pounded|iyan|kokonte/i, ['prod-real-14', 'prod-real-23']],
+      [/gari/i, ['prod-real-24']],
+      [/fagioli|beans/i, ['prod-real-19']],
+      [/pesce|fish|catfish|crayfish/i, ['prod-real-17']],
+      [/maggi|star|dado|dadi|seasoning/i, ['prod-real-12', 'prod-real-13', 'prod-real-11']],
+      [/pomodoro|tomato|passata|jollof/i, ['prod-real-21', 'prod-real-22', 'prod-real-26']],
+      [/spezie|curry|suya|pepper|scotch|pollo/i, ['prod-real-27', 'prod-real-29', 'prod-real-30']],
+      [/olio|oil|palma|cocco/i, ['prod-real-9', 'prod-real-22']],
+      [/carne|meat|beef|capra/i, ['prod-real-8', 'prod-real-29']]
+    ];
+
+    const availableProducts = products.filter(p => p.isAvailable !== false);
+    const chosenIdsInBundle = new Set<string>();
+    const resolvedProducts: Product[] = [];
+
+    for (const ing of recipe.ingredients) {
+      let match = availableProducts.find(p => p.id === ing.productId);
+
+      if (!match) {
+        const candidateIds = legacyFallbacks[ing.productId] || [];
+        for (const cid of candidateIds) {
+          const candidate = availableProducts.find(p => p.id === cid && !chosenIdsInBundle.has(p.id))
+            || availableProducts.find(p => p.id === cid);
+          if (candidate) {
+            match = candidate;
+            break;
+          }
+        }
       }
+
+      if (!match) {
+        for (const [pattern, candidateIds] of keywordMatchers) {
+          if (pattern.test(ing.name)) {
+            for (const cid of candidateIds) {
+              const candidate = availableProducts.find(p => p.id === cid && !chosenIdsInBundle.has(p.id))
+                || availableProducts.find(p => p.id === cid);
+              if (candidate) {
+                match = candidate;
+                break;
+              }
+            }
+          }
+          if (match) break;
+        }
+      }
+
+      if (match) {
+        chosenIdsInBundle.add(match.id);
+        resolvedProducts.push(match);
+      }
+    }
+
+    if (resolvedProducts.length === 0) {
+      return 0;
+    }
+
+    setCart(prev => {
+      const next = [...prev];
+      for (const product of resolvedProducts) {
+        const idx = next.findIndex(item => item.product.id === product.id);
+        if (idx >= 0) {
+          next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 };
+        } else {
+          next.push({ product, quantity: 1 });
+        }
+      }
+      return next;
     });
-  }, [products, handleAddToCart]);
+
+    return resolvedProducts.length;
+  }, [products]);
 
   const handleNavigateSection = useCallback((sectionId: string) => {
     const el = document.getElementById(sectionId);
