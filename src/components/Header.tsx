@@ -6,9 +6,10 @@ import {
   X, 
   Menu,
   Bell,
-  BellRing
+  BellRing,
+  User
 } from 'lucide-react';
-import { StoreSettings } from '../types';
+import { CustomerAccount, StoreSettings } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
@@ -24,6 +25,9 @@ interface HeaderProps {
   isPushSubscribed?: boolean;
   canInstallPWA?: boolean;
   onInstallPWA?: () => Promise<boolean>;
+  customer?: CustomerAccount | null;
+  customerUnreadCount?: number;
+  onOpenCustomerPortal?: (tab?: 'orders' | 'notifications' | 'messages' | 'profile') => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -38,7 +42,10 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenNotifications,
   isPushSubscribed = false,
   canInstallPWA = false,
-  onInstallPWA
+  onInstallPWA,
+  customer = null,
+  customerUnreadCount = 0,
+  onOpenCustomerPortal
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileHeaderVisible, setMobileHeaderVisible] = useState(true);
@@ -246,9 +253,33 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
+            {onOpenCustomerPortal && (
+              <button
+                type="button"
+                onClick={() => onOpenCustomerPortal(customer && customerUnreadCount > 0 ? 'notifications' : 'orders')}
+                className={`relative flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  customer
+                    ? 'bg-emerald-50 border-emerald-300 text-[#124b2e] hover:bg-emerald-100'
+                    : 'bg-white border-stone-200 text-slate-700 hover:text-[#124b2e] hover:border-emerald-300'
+                }`}
+                title={customer ? `Account Cliente (${customer.phone})` : 'Accedi o Registrati con il tuo numero'}
+                aria-label="Area Cliente"
+              >
+                <User className="w-4 h-4 text-[#124b2e]" />
+                <span className="hidden sm:inline max-w-[110px] truncate">
+                  {customer ? (customer.displayName || 'Area Cliente') : 'Area Cliente'}
+                </span>
+                {customerUnreadCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-extrabold tabular-nums">
+                    {customerUnreadCount}
+                  </span>
+                )}
+              </button>
+            )}
+
             <button
               onClick={onOpenCart}
-              className="flex items-center gap-2 px-3.5 sm:px-4 py-2 bg-[#124b2e] hover:bg-[#0e3b24] text-white rounded-lg font-medium text-xs sm:text-sm shadow-xs transition-all active:scale-[0.98] cursor-pointer"
+              className="flex items-center gap-2 px-3.5 sm:px-4 py-2 bg-[#124b2e] hover:bg-[#0e3b24] text-white rounded-lg font-medium text-xs sm:text-sm shadow-xs transition-all active:scale-[0.98] cursor-pointer whitespace-nowrap shrink-0"
             >
               <ShoppingBag className="w-4 h-4 text-emerald-300" />
               <span className="font-semibold">{cartCount} {cartCount === 1 ? 'Articolo' : 'Articoli'}</span>
@@ -344,6 +375,22 @@ export const Header: React.FC<HeaderProps> = ({
             >
               Recensioni dei Clienti
             </button>
+            {onOpenCustomerPortal && (
+              <button
+                onClick={() => { onOpenCustomerPortal('orders'); setMobileMenuOpen(false); }}
+                className="text-left px-3 py-2.5 rounded-xl text-[#124b2e] font-bold flex items-center justify-between gap-2 bg-emerald-50/60 hover:bg-emerald-100/60 tap-bounce"
+              >
+                <span className="flex items-center gap-2">
+                  <User className="w-4 h-4" />
+                  <span>{customer ? `Area Cliente (${customer.displayName || customer.phone})` : 'Area Cliente · Accedi / Ordini'}</span>
+                </span>
+                {customerUnreadCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold tabular-nums">
+                    {customerUnreadCount}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
         )}
       </div>

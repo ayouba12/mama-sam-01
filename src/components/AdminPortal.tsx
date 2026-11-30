@@ -33,9 +33,22 @@ import {
   Send,
   Volume2,
   VolumeX,
-  RefreshCw
+  RefreshCw,
+  Users,
+  MessageCircle,
+  Ban,
+  UserCheck
 } from 'lucide-react';
-import { Product, Order, OrderStatus, StoreSettings, ProductCategory } from '../types';
+import {
+  Product,
+  Order,
+  OrderStatus,
+  StoreSettings,
+  CustomerAccount,
+  CustomerChatMessage,
+  CustomerNotification,
+  AdminConversationSummary
+} from '../types';
 import { ImageUploadDropzone } from './ImageUploadDropzone';
 import { OptimizedImage } from './OptimizedImage';
 import { resolveImage, resolveProductImage } from '../utils/imageHelper';
@@ -133,7 +146,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [claimPasswordInput, setClaimPasswordInput] = useState('');
   const [claimConfirmInput, setClaimConfirmInput] = useState('');
   const [adminUser, setAdminUser] = useState<any>(() => inMemoryAdminUser);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'orders' | 'products' | 'settings'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'orders' | 'products' | 'messages' | 'customers' | 'settings'>('dashboard');
 
   // Password Change Controls
   const [currentPasswordInput, setCurrentPasswordInput] = useState('');
@@ -170,6 +183,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   // Settings form
   const [localSettings, setLocalSettings] = useState<StoreSettings>(settings);
   const [settingsSaved, setSettingsSaved] = useState(false);
+
+  // Customers & Private Conversations Management
+  const [customersList, setCustomersList] = useState<CustomerAccount[]>([]);
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [selectedCustomerDetail, setSelectedCustomerDetail] = useState<{
+    customer: CustomerAccount;
+    orders: Order[];
+    messages: CustomerChatMessage[];
+    notifications: CustomerNotification[];
+  } | null>(null);
+  const [customerDetailLoading, setCustomerDetailLoading] = useState(false);
+  const [customerActionLoading, setCustomerActionLoading] = useState(false);
+  const [customerActionNotice, setCustomerActionNotice] = useState<string | null>(null);
+  const [confirmDeleteCustomer, setConfirmDeleteCustomer] = useState<CustomerAccount | null>(null);
+
+  const [conversations, setConversations] = useState<AdminConversationSummary[]>([]);
+  const [conversationSearch, setConversationSearch] = useState('');
+  const [activeChatCustomerId, setActiveChatCustomerId] = useState<string | null>(null);
+  const [activeChatMessages, setActiveChatMessages] = useState<CustomerChatMessage[]>([]);
+  const [chatReplyDraft, setChatReplyDraft] = useState('');
+  const [chatSending, setChatSending] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const adminChatBottomRef = useRef<HTMLDivElement | null>(null);
+  const adminEventSourceRef = useRef<EventSource | null>(null);
 
   // Push Notifications admin controls
   const [pushStats, setPushStats] = useState<{
@@ -384,6 +421,66 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     };
   }, [isOpen, isAuthenticated, authToken]);
 
+  // Real-time SSE listener for incoming orders, new customer messages & registrations
+  useEffect(() => {
+    if (!isOpen || !isAuthenticated || !authToken) {
+      if (adminEventSourceRef.current) {
+        adminEventSourceRef.current.close();
+        adminEventSourceRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const connectAdminStream = async () => {
+      try {
+        const res = await fetch('/api/admin/stream-token', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${authToken}`, Accept: 'application/json' }
+        });
+        const parsed = await safeReadJson<{ ticket?: string }>(res);
+        if (!res.ok || !parsed.data?.ticket || cancelled) return;
+
+        const es = new EventSource(`/api/events/stream?ticket=${encodeURIComponent(parsed.data.ticket)}`);
+        adminEventSourceRef.current = es;
+
+        es.addEventListener('order:created', () => {
+          fetchDashboardData(authToken, { silent: true });
+        });
+
+        es.addEventListener('customer:registered', () => {
+          fetchDashboardData(authToken, { silent: true });
+        });
+
+        es.addEventListener('chat:message', (evt) => {
+          try {
+            const msg = JSON.parse((evt as MessageEvent).data) as CustomerChatMessage;
+            if (activeChatCustomerId && msg.customerId === activeChatCustomerId) {
+              setActiveChatMessages(prev => (prev.some(m => m.id === msg.id) ? prev : [...prev, msg]));
+            }
+            if (msg.senderRole === 'customer' && soundEnabledRef.current) {
+              playNewOrderSound();
+            }
+            fetchDashboardData(authToken, { silent: true });
+          } catch {
+            // Ignore malformed SSE
+          }
+        });
+      } catch {
+        // Fallback 8s polling stays active
+      }
+    };
+
+    connectAdminStream();
+    return () => {
+      cancelled = true;
+      if (adminEventSourceRef.current) {
+        adminEventSourceRef.current.close();
+        adminEventSourceRef.current = null;
+      }
+    };
+  }, [isOpen, isAuthenticated, authToken, activeChatCustomerId]);
+
   // Re-evaluate low inventory alerts immediately whenever catalog products update in UI
   useEffect(() => {
     if (!isOpen || !isAuthenticated || !hasInitializedLiveAlertsRef.current) return;
@@ -587,7 +684,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     const isSilent = Boolean(options?.silent);
     if (!isSilent) setOrdersLoading(true);
     try {
-      const [statsRes, ordersRes, catRes, pushRes, prodsRes] = await Promise.all([
+      const [statsRes, ordersRes, catRes, pushRes, prodsRes, customersRes, convsRes] = await Promise.all([
         fetch('/api/admin/stats', {
           headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
         }),
@@ -598,7 +695,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         fetch('/api/push/stats', {
           headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
         }).catch(() => null),
-        fetch('/api/products', { headers: { Accept: 'application/json' } }).catch(() => null)
+        fetch('/api/products', { headers: { Accept: 'application/json' } }).catch(() => null),
+        fetch('/api/admin/customers', {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
+        }).catch(() => null),
+        fetch('/api/admin/conversations', {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
+        }).catch(() => null)
       ]);
 
       if (statsRes.status === 401 || ordersRes.status === 401) {
@@ -625,6 +728,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       if (pushRes && pushRes.ok) {
         const pushParsed = await safeReadJson(pushRes);
         if (pushParsed.ok && pushParsed.data) setPushStats(pushParsed.data);
+      }
+      if (customersRes && customersRes.ok) {
+        const custParsed = await safeReadJson<CustomerAccount[]>(customersRes);
+        if (custParsed.ok && Array.isArray(custParsed.data)) setCustomersList(custParsed.data);
+      }
+      if (convsRes && convsRes.ok) {
+        const convParsed = await safeReadJson<AdminConversationSummary[]>(convsRes);
+        if (convParsed.ok && Array.isArray(convParsed.data)) setConversations(convParsed.data);
       }
 
       let latestProducts = products;
@@ -993,6 +1104,165 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     printWindow.print();
   };
 
+  // Customer Management & Private Conversation Handlers
+  const loadCustomerDetail = async (customerId: string) => {
+    if (!authToken || !customerId) return;
+    setCustomerDetailLoading(true);
+    setCustomerActionNotice(null);
+    try {
+      const res = await fetch(`/api/admin/customers/${encodeURIComponent(customerId)}`, {
+        headers: { Authorization: `Bearer ${authToken}`, Accept: 'application/json' }
+      });
+      const parsed = await safeReadJson(res);
+      if (res.ok && parsed.ok && parsed.data) {
+        setSelectedCustomerDetail(parsed.data);
+      }
+    } catch {
+      // Non-fatal
+    } finally {
+      setCustomerDetailLoading(false);
+    }
+  };
+
+  const handleToggleCustomerStatus = async (cust: CustomerAccount) => {
+    if (!authToken) return;
+    const nextStatus = cust.status === 'active' ? 'suspended' : 'active';
+    setCustomerActionLoading(true);
+    setCustomerActionNotice(null);
+    try {
+      const res = await fetch(`/api/admin/customers/${encodeURIComponent(cust.id)}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({ status: nextStatus })
+      });
+      const parsed = await safeReadJson(res);
+      if (!res.ok) {
+        throw new Error(extractApiErrorMessage(parsed.data, 'Impossibile aggiornare stato cliente.', res.status));
+      }
+      setCustomerActionNotice(
+        nextStatus === 'suspended'
+          ? `Account ${cust.phone} sospeso. L’accesso cliente è stato bloccato.`
+          : `Account ${cust.phone} riattivato con successo.`
+      );
+      await fetchDashboardData(authToken, { silent: true });
+      await loadCustomerDetail(cust.id);
+    } catch (err: any) {
+      setCustomerActionNotice(err?.message || 'Errore aggiornamento account.');
+    } finally {
+      setCustomerActionLoading(false);
+    }
+  };
+
+  const handleConfirmDeleteCustomer = async () => {
+    if (!authToken || !confirmDeleteCustomer) return;
+    const targetId = confirmDeleteCustomer.id;
+    setCustomerActionLoading(true);
+    try {
+      const res = await fetch(`/api/admin/customers/${encodeURIComponent(targetId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      const parsed = await safeReadJson(res);
+      if (!res.ok) {
+        throw new Error(extractApiErrorMessage(parsed.data, 'Eliminazione account non riuscita.', res.status));
+      }
+      setConfirmDeleteCustomer(null);
+      if (selectedCustomerDetail?.customer.id === targetId) {
+        setSelectedCustomerDetail(null);
+      }
+      if (activeChatCustomerId === targetId) {
+        setActiveChatCustomerId(null);
+        setActiveChatMessages([]);
+      }
+      setCustomerActionNotice('Account cliente eliminato definitivamente.');
+      await fetchDashboardData(authToken, { silent: true });
+    } catch (err: any) {
+      setCustomerActionNotice(err?.message || 'Errore durante l’eliminazione.');
+    } finally {
+      setCustomerActionLoading(false);
+    }
+  };
+
+  const openCustomerChat = async (customerId: string) => {
+    if (!authToken) return;
+    setActiveTab('messages');
+    setActiveChatCustomerId(customerId);
+    setChatError(null);
+    try {
+      const res = await fetch(`/api/admin/conversations/${encodeURIComponent(customerId)}/messages`, {
+        headers: { Authorization: `Bearer ${authToken}`, Accept: 'application/json' }
+      });
+      const parsed = await safeReadJson<CustomerChatMessage[]>(res);
+      if (res.ok && parsed.ok && Array.isArray(parsed.data)) {
+        setActiveChatMessages(parsed.data);
+        setTimeout(() => adminChatBottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+      }
+      fetchDashboardData(authToken, { silent: true });
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleAdminSendChatReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authToken || !activeChatCustomerId || !chatReplyDraft.trim() || chatSending) return;
+    setChatError(null);
+    setChatSending(true);
+    try {
+      const res = await fetch(`/api/admin/conversations/${encodeURIComponent(activeChatCustomerId)}/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({ body: chatReplyDraft.trim() })
+      });
+      const parsed = await safeReadJson<{ message?: CustomerChatMessage; error?: string }>(res);
+      if (!res.ok || !parsed.data?.message) {
+        throw new Error(extractApiErrorMessage(parsed.data, 'Impossibile inviare la risposta.', res.status));
+      }
+      setActiveChatMessages(prev =>
+        prev.some(m => m.id === parsed.data!.message!.id) ? prev : [...prev, parsed.data!.message!]
+      );
+      setChatReplyDraft('');
+      setTimeout(() => adminChatBottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+      fetchDashboardData(authToken, { silent: true });
+    } catch (err: any) {
+      setChatError(err?.message || 'Errore invio messaggio.');
+    } finally {
+      setChatSending(false);
+    }
+  };
+
+  const totalUnreadChatCount = conversations.reduce((sum, c) => sum + Number(c.unreadCount || 0), 0);
+
+  const filteredCustomers = customersList.filter(c => {
+    if (!customerSearch.trim()) return true;
+    const q = customerSearch.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
+    const phoneDigits = c.phone.replace(/\D/g, '');
+    return (
+      c.phone.toLowerCase().includes(q) ||
+      (qDigits.length >= 2 && phoneDigits.includes(qDigits)) ||
+      (c.displayName || '').toLowerCase().includes(q)
+    );
+  });
+
+  const filteredConversations = conversations.filter(c => {
+    if (!conversationSearch.trim()) return true;
+    const q = conversationSearch.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
+    const phoneDigits = c.customerPhone.replace(/\D/g, '');
+    return (
+      c.customerPhone.toLowerCase().includes(q) ||
+      (qDigits.length >= 2 && phoneDigits.includes(qDigits)) ||
+      c.customerName.toLowerCase().includes(q)
+    );
+  });
+
   // Filtered orders list
   const filteredOrders = orders.filter(o => {
     if (orderStatusFilter !== 'all') {
@@ -1286,6 +1556,37 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </button>
 
                 <button
+                  onClick={() => setActiveTab('messages')}
+                  className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    activeTab === 'messages'
+                      ? 'bg-emerald-50 text-[#124b2e]'
+                      : 'text-slate-600 hover:bg-stone-100'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <MessageCircle className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>Messaggi</span>
+                  </span>
+                  {totalUnreadChatCount > 0 && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-extrabold bg-rose-600 text-white rounded-full tabular-nums">
+                      {totalUnreadChatCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  onClick={() => setActiveTab('customers')}
+                  className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    activeTab === 'customers'
+                      ? 'bg-emerald-50 text-[#124b2e]'
+                      : 'text-slate-600 hover:bg-stone-100'
+                  }`}
+                >
+                  <Users className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>Clienti ({customersList.length})</span>
+                </button>
+
+                <button
                   onClick={() => setActiveTab('settings')}
                   className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     activeTab === 'settings'
@@ -1559,10 +1860,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                           {/* Customer & Items detail */}
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-600">
-                            <div>
+                            <div className="space-y-1">
                               <p><strong>Customer:</strong> {order.customerName}</p>
                               <p><strong>Phone:</strong> {order.customerPhone}</p>
                               {order.customerEmail && <p><strong>Email:</strong> {order.customerEmail}</p>}
+                              {order.customerId && (
+                                <div className="pt-1 flex flex-wrap gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveTab('customers');
+                                      loadCustomerDetail(order.customerId!);
+                                    }}
+                                    className="px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-[#124b2e] font-semibold text-[11px] border border-emerald-200 cursor-pointer"
+                                  >
+                                    Scheda Cliente
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openCustomerChat(order.customerId!)}
+                                    className="px-2 py-1 rounded bg-stone-100 hover:bg-stone-200 text-slate-800 font-semibold text-[11px] cursor-pointer"
+                                  >
+                                    Scrivi in Chat
+                                  </button>
+                                </div>
+                              )}
                             </div>
                             <div className="space-y-1.5 bg-stone-50 p-2.5 rounded-lg border border-stone-200/60">
                               <p><strong>Pickup Time:</strong> {order.pickupTimePreference}</p>
@@ -2764,7 +3086,452 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
               )}
 
-              {/* TAB 4: STORE SETTINGS */}
+              {/* TAB 4: CUSTOMER-ADMIN PRIVATE MESSAGES */}
+              {activeTab === 'messages' && (
+                <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-bold text-base sm:text-lg text-slate-900">
+                        Messaggi Privati con i Clienti
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Ogni conversazione è strettamente privata tra Mama Sam e il singolo cliente verificato
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch min-h-[62vh]">
+                    {/* Conversation List */}
+                    <div className="lg:col-span-4 bg-white rounded-xl border border-stone-200 flex flex-col overflow-hidden">
+                      <div className="p-3 border-b border-stone-200">
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="text"
+                            placeholder="Cerca per telefono o nome..."
+                            value={conversationSearch}
+                            onChange={e => setConversationSearch(e.target.value)}
+                            className="w-full pl-8 pr-3 py-2 text-xs border border-stone-300 rounded-lg outline-hidden focus:border-[#124b2e]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex-1 overflow-y-auto divide-y divide-stone-100 max-h-[54vh]">
+                        {filteredConversations.length === 0 ? (
+                          <div className="p-6 text-center text-xs text-slate-400">
+                            Nessun cliente registrato o nessuna conversazione trovata.
+                          </div>
+                        ) : (
+                          filteredConversations.map(conv => {
+                            const selected = activeChatCustomerId === conv.customerId;
+                            return (
+                              <button
+                                key={conv.customerId}
+                                type="button"
+                                onClick={() => openCustomerChat(conv.customerId)}
+                                className={`w-full text-left p-3.5 transition-colors cursor-pointer space-y-1 ${
+                                  selected ? 'bg-emerald-50 border-l-4 border-[#124b2e]' : 'hover:bg-stone-50'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-xs text-slate-900 truncate">
+                                    {conv.customerName}
+                                  </span>
+                                  {conv.unreadCount > 0 && (
+                                    <span className="px-1.5 py-0.5 text-[10px] font-extrabold bg-rose-600 text-white rounded-full tabular-nums shrink-0">
+                                      {conv.unreadCount}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                                  <span className="font-mono tabular-nums">{conv.customerPhone}</span>
+                                  {conv.customerStatus === 'suspended' && (
+                                    <span className="text-rose-700 font-bold">Sospeso</span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-slate-500 truncate">
+                                  {conv.lastMessage || 'Nessun messaggio ancora'}
+                                </p>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Selected Chat Thread */}
+                    <div className="lg:col-span-8 bg-white rounded-xl border border-stone-200 flex flex-col overflow-hidden min-h-[54vh]">
+                      {!activeChatCustomerId ? (
+                        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400 space-y-2">
+                          <MessageCircle className="w-10 h-10 text-slate-300" />
+                          <p className="text-sm font-bold text-slate-700">Seleziona un cliente</p>
+                          <p className="text-xs text-slate-500 max-w-xs">
+                            Scegli una conversazione dalla lista a sinistra per leggere e rispondere in tempo reale.
+                          </p>
+                        </div>
+                      ) : (
+                        <>
+                          {(() => {
+                            const conv = conversations.find(c => c.customerId === activeChatCustomerId);
+                            return (
+                              <div className="px-4 py-3 bg-stone-50 border-b border-stone-200 flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <p className="font-bold text-sm text-slate-900">
+                                    {conv?.customerName || 'Cliente'}
+                                  </p>
+                                  <p className="text-[11px] font-mono text-slate-500 tabular-nums">
+                                    {conv?.customerPhone}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveTab('customers');
+                                    loadCustomerDetail(activeChatCustomerId);
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-white border border-stone-300 hover:border-[#124b2e] text-xs font-semibold text-slate-800 cursor-pointer"
+                                >
+                                  Dettagli Cliente →
+                                </button>
+                              </div>
+                            );
+                          })()}
+
+                          <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#fbfbf9] max-h-[44vh]">
+                            {activeChatMessages.length === 0 ? (
+                              <p className="text-xs text-slate-400 text-center py-8">
+                                Nessun messaggio scambiato finora. Invia il primo messaggio al cliente.
+                              </p>
+                            ) : (
+                              activeChatMessages.map(m => {
+                                const isAdminMsg = m.senderRole === 'admin';
+                                return (
+                                  <div
+                                    key={m.id}
+                                    className={`flex ${isAdminMsg ? 'justify-end' : 'justify-start'}`}
+                                  >
+                                    <div
+                                      className={`max-w-[80%] rounded-2xl px-3.5 py-2.5 text-xs space-y-1 ${
+                                        isAdminMsg
+                                          ? 'bg-[#124b2e] text-white'
+                                          : 'bg-white border border-stone-200 text-slate-800 shadow-2xs'
+                                      }`}
+                                    >
+                                      {!isAdminMsg && (
+                                        <p className="text-[10px] font-bold text-slate-500 uppercase">Cliente</p>
+                                      )}
+                                      <p className="whitespace-pre-wrap leading-relaxed">{m.body}</p>
+                                      <p
+                                        className={`text-[10px] text-right tabular-nums ${
+                                          isAdminMsg ? 'text-emerald-200' : 'text-slate-400'
+                                        }`}
+                                      >
+                                        {new Date(m.createdAt).toLocaleString('it-IT', {
+                                          day: '2-digit',
+                                          month: '2-digit',
+                                          hour: '2-digit',
+                                          minute: '2-digit'
+                                        })}
+                                      </p>
+                                    </div>
+                                  </div>
+                                );
+                              })
+                            )}
+                            <div ref={adminChatBottomRef} />
+                          </div>
+
+                          <form onSubmit={handleAdminSendChatReply} className="p-3 bg-white border-t border-stone-200 space-y-2">
+                            {chatError && (
+                              <p className="text-xs text-rose-700 bg-rose-50 px-3 py-1.5 rounded-lg border border-rose-200">
+                                {chatError}
+                              </p>
+                            )}
+                            <div className="flex items-end gap-2">
+                              <textarea
+                                rows={2}
+                                maxLength={1500}
+                                placeholder="Scrivi una risposta al cliente..."
+                                value={chatReplyDraft}
+                                onChange={e => setChatReplyDraft(e.target.value)}
+                                onKeyDown={e => {
+                                  if (e.key === 'Enter' && !e.shiftKey) {
+                                    e.preventDefault();
+                                    handleAdminSendChatReply(e);
+                                  }
+                                }}
+                                className="flex-1 px-3 py-2 text-xs border border-stone-300 rounded-xl focus:border-[#124b2e] outline-hidden resize-none"
+                              />
+                              <button
+                                type="submit"
+                                disabled={chatSending || !chatReplyDraft.trim()}
+                                className="px-4 py-2.5 bg-[#124b2e] hover:bg-[#0e3b24] disabled:opacity-50 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                <span>{chatSending ? 'Invio...' : 'Rispondi'}</span>
+                              </button>
+                            </div>
+                          </form>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 5: ADMIN CUSTOMER MANAGEMENT */}
+              {activeTab === 'customers' && (
+                <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-bold text-base sm:text-lg text-slate-900">
+                        Gestione Clienti Registrati
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Cerca per numero di telefono, verifica gli ordini, gestisci messaggi o sospendi/elimina account
+                      </p>
+                    </div>
+
+                    <div className="relative w-full sm:w-72">
+                      <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        placeholder="Cerca per telefono o nome..."
+                        value={customerSearch}
+                        onChange={e => setCustomerSearch(e.target.value)}
+                        className="w-full pl-8 pr-3 py-2 text-xs border border-stone-300 rounded-xl bg-white outline-hidden focus:border-[#124b2e]"
+                      />
+                    </div>
+                  </div>
+
+                  {customerActionNotice && (
+                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs flex items-center justify-between gap-2">
+                      <span>{customerActionNotice}</span>
+                      <button
+                        type="button"
+                        onClick={() => setCustomerActionNotice(null)}
+                        className="p-1 hover:bg-emerald-100 rounded cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Summary Strip */}
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="bg-white p-3.5 rounded-xl border border-stone-200">
+                      <span className="text-[11px] text-slate-500 block">Totale Clienti</span>
+                      <span className="text-xl font-extrabold text-slate-900 tabular-nums">
+                        {customersList.length}
+                      </span>
+                    </div>
+                    <div className="bg-white p-3.5 rounded-xl border border-stone-200">
+                      <span className="text-[11px] text-slate-500 block">Account Attivi</span>
+                      <span className="text-xl font-extrabold text-[#124b2e] tabular-nums">
+                        {customersList.filter(c => c.status === 'active').length}
+                      </span>
+                    </div>
+                    <div className="bg-white p-3.5 rounded-xl border border-stone-200">
+                      <span className="text-[11px] text-slate-500 block">Sospesi</span>
+                      <span className="text-xl font-extrabold text-rose-700 tabular-nums">
+                        {customersList.filter(c => c.status === 'suspended').length}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    {/* Customer Directory */}
+                    <div className="lg:col-span-7 bg-white rounded-xl border border-stone-200 overflow-hidden">
+                      {filteredCustomers.length === 0 ? (
+                        <div className="p-8 text-center text-xs text-slate-400">
+                          Nessun cliente trovato. I clienti appariranno qui automaticamente dopo la verifica del numero di telefono.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-stone-100">
+                          {filteredCustomers.map(cust => {
+                            const isSelected = selectedCustomerDetail?.customer.id === cust.id;
+                            return (
+                              <div
+                                key={cust.id}
+                                onClick={() => loadCustomerDetail(cust.id)}
+                                className={`p-3.5 flex flex-wrap items-center justify-between gap-3 cursor-pointer transition-colors ${
+                                  isSelected ? 'bg-emerald-50/70' : 'hover:bg-stone-50'
+                                }`}
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-mono font-bold text-xs sm:text-sm text-slate-900 tabular-nums">
+                                      {cust.phone}
+                                    </span>
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                        cust.status === 'active'
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : 'bg-rose-100 text-rose-800'
+                                      }`}
+                                    >
+                                      {cust.status === 'active' ? 'Attivo' : 'Sospeso'}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs text-slate-600 truncate">
+                                    {cust.displayName || 'Cliente senza nome'} · Iscritto il{' '}
+                                    {new Date(cust.createdAt).toLocaleDateString('it-IT')}
+                                  </p>
+                                </div>
+
+                                <div className="flex items-center gap-3 text-xs shrink-0">
+                                  <div className="text-right tabular-nums">
+                                    <span className="block font-bold text-slate-900">
+                                      {cust.ordersCount ?? 0} ordini
+                                    </span>
+                                    <span className="text-[11px] text-slate-500">
+                                      €{Number(cust.totalSpent || 0).toFixed(2)}
+                                    </span>
+                                  </div>
+                                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Customer Detail Inspector */}
+                    <div className="lg:col-span-5 bg-white rounded-xl border border-stone-200 p-4 sm:p-5 space-y-4">
+                      {customerDetailLoading ? (
+                        <div className="py-12 text-center text-xs text-slate-500">
+                          Caricamento dettagli cliente...
+                        </div>
+                      ) : !selectedCustomerDetail ? (
+                        <div className="py-12 text-center text-xs text-slate-400 space-y-1.5">
+                          <Users className="w-8 h-8 text-slate-300 mx-auto" />
+                          <p className="font-bold text-slate-600">Seleziona un cliente</p>
+                          <p>Clicca su un cliente nella lista per vedere ordini, conversazioni e controlli account.</p>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-start justify-between gap-2 pb-3 border-b border-stone-100">
+                            <div>
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Ruolo: {selectedCustomerDetail.customer.role.toUpperCase()}
+                              </span>
+                              <h4 className="font-mono font-extrabold text-base text-slate-900 tabular-nums">
+                                {selectedCustomerDetail.customer.phone}
+                              </h4>
+                              <p className="text-xs text-slate-600">
+                                {selectedCustomerDetail.customer.displayName || 'Nessun nome impostato'}
+                              </p>
+                            </div>
+                            <span
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                                selectedCustomerDetail.customer.status === 'active'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-rose-100 text-rose-800'
+                              }`}
+                            >
+                              {selectedCustomerDetail.customer.status === 'active' ? 'Attivo' : 'Sospeso'}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 text-[11px] bg-stone-50 p-3 rounded-xl border border-stone-200">
+                            <div>
+                              <span className="text-slate-500 block">Registrazione</span>
+                              <span className="font-semibold text-slate-800 tabular-nums">
+                                {new Date(selectedCustomerDetail.customer.createdAt).toLocaleString('it-IT')}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 block">Ultimo Accesso</span>
+                              <span className="font-semibold text-slate-800 tabular-nums">
+                                {selectedCustomerDetail.customer.lastLoginAt
+                                  ? new Date(selectedCustomerDetail.customer.lastLoginAt).toLocaleString('it-IT')
+                                  : '—'}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Actions */}
+                          <div className="flex flex-wrap gap-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => openCustomerChat(selectedCustomerDetail.customer.id)}
+                              className="flex-1 py-2 px-3 bg-[#124b2e] hover:bg-[#0e3b24] text-white rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>Apri Chat ({selectedCustomerDetail.messages.length})</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={customerActionLoading}
+                              onClick={() => handleToggleCustomerStatus(selectedCustomerDetail.customer)}
+                              className={`py-2 px-3 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer border ${
+                                selectedCustomerDetail.customer.status === 'active'
+                                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                                  : 'bg-emerald-50 hover:bg-emerald-100 text-[#124b2e] border-emerald-300'
+                              }`}
+                            >
+                              {selectedCustomerDetail.customer.status === 'active' ? (
+                                <>
+                                  <Ban className="w-3.5 h-3.5" />
+                                  <span>Sospendi</span>
+                                </>
+                              ) : (
+                                <>
+                                  <UserCheck className="w-3.5 h-3.5" />
+                                  <span>Riattiva</span>
+                                </>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={customerActionLoading}
+                              onClick={() => setConfirmDeleteCustomer(selectedCustomerDetail.customer)}
+                              className="py-2 px-3 rounded-xl font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Elimina</span>
+                            </button>
+                          </div>
+
+                          {/* Customer Order History */}
+                          <div className="space-y-2 pt-2 border-t border-stone-100">
+                            <h5 className="font-bold text-xs text-slate-800">
+                              Cronologia Ordini ({selectedCustomerDetail.orders.length})
+                            </h5>
+                            {selectedCustomerDetail.orders.length === 0 ? (
+                              <p className="text-xs text-slate-400">Nessun ordine effettuato finora.</p>
+                            ) : (
+                              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                                {selectedCustomerDetail.orders.map(o => (
+                                  <div
+                                    key={o.id}
+                                    className="p-2.5 rounded-lg bg-stone-50 border border-stone-200 text-xs flex items-center justify-between gap-2"
+                                  >
+                                    <div>
+                                      <span className="font-mono font-bold text-slate-900">{o.orderNumber}</span>
+                                      <span className="text-[11px] text-slate-500 block tabular-nums">
+                                        {new Date(o.createdAt).toLocaleDateString('it-IT')} · {o.status}
+                                      </span>
+                                    </div>
+                                    <span className="font-bold text-slate-900 tabular-nums">
+                                      €{Number(o.total || 0).toFixed(2)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 6: STORE SETTINGS */}
               {activeTab === 'settings' && (
                 <div className="space-y-5 w-full max-w-6xl">
                   <div>
@@ -3139,6 +3906,51 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
               )}
 
+            </div>
+          </div>
+        )}
+
+        {/* Permanent Delete Customer Confirmation Modal */}
+        {confirmDeleteCustomer && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs">
+            <div className="bg-white rounded-2xl border border-stone-200 shadow-2xl max-w-md w-full p-5 sm:p-6 space-y-4 text-xs">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="font-bold text-sm sm:text-base text-slate-900">
+                    Eliminare definitivamente questo cliente?
+                  </h4>
+                  <p className="text-slate-600 leading-relaxed">
+                    Stai per eliminare l’account cliente{' '}
+                    <strong className="font-mono text-slate-900">{confirmDeleteCustomer.phone}</strong>
+                    {confirmDeleteCustomer.displayName ? ` (${confirmDeleteCustomer.displayName})` : ''}.
+                  </p>
+                  <p className="text-slate-500 leading-relaxed">
+                    Verranno rimossi il profilo cliente, i suoi messaggi e le sue notifiche. L’account amministratore non verrà in alcun modo modificato né disconnesso. Questa azione è irreversibile.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-100">
+                <button
+                  type="button"
+                  disabled={customerActionLoading}
+                  onClick={() => setConfirmDeleteCustomer(null)}
+                  className="px-4 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-slate-800 font-semibold cursor-pointer"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="button"
+                  disabled={customerActionLoading}
+                  onClick={handleConfirmDeleteCustomer}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-bold cursor-pointer"
+                >
+                  {customerActionLoading ? 'Eliminazione...' : 'Conferma Eliminazione Definitiva'}
+                </button>
+              </div>
             </div>
           </div>
         )}

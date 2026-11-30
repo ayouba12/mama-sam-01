@@ -15,8 +15,12 @@ import {
   testSupabaseConnection,
   toFrontendProduct,
   toDbProduct,
-  toFrontendOrder
+  toFrontendOrder,
+  toFrontendCustomer,
+  toFrontendCustomerNotification,
+  toFrontendCustomerMessage
 } from './server/supabaseClient.ts';
+import { createCustomerService, normalizeCustomerPhone } from './server/customerRoutes.ts';
 
 const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 
@@ -596,6 +600,7 @@ function issueAdminSessionToken(): { token: string; expiresAt: number } {
   const now = Date.now();
   const expiresAt = now + 8 * 60 * 60 * 1000;
   const payload = {
+    tokenScope: 'admin' as const,
     email: SINGLE_ADMIN_EMAIL,
     role: 'admin' as const,
     iat: now,
@@ -649,6 +654,7 @@ function verifyAdminSessionToken(token: string): boolean {
     }
     const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8'));
     if (
+      payload?.tokenScope === 'customer' ||
       payload?.role !== 'admin' ||
       payload?.email !== SINGLE_ADMIN_EMAIL ||
       typeof payload?.exp !== 'number' ||
@@ -916,6 +922,21 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
 
   next();
 }
+
+const customerService = createCustomerService({
+  supabaseServer,
+  isServerSupabaseConfigured,
+  toFrontendOrder,
+  toFrontendCustomer,
+  toFrontendCustomerNotification,
+  toFrontendCustomerMessage,
+  readData,
+  writeData,
+  requireAdminAuth,
+  getSessionSigningSecret,
+  getClientIp,
+  IS_SERVERLESS
+});
 
 // ----------------- AUTHORITATIVE SERVER PROMOTION & PRICING ENGINE -----------------
 function isServerProductDiscountActive(product: any, now: Date = new Date()): boolean {
@@ -2128,6 +2149,15 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Inserisci un nome e un recapito telefonico validi.' });
     }
 
+    // Resolve optional authenticated customer & normalize phone for order ownership
+    const { authenticatedCustomer, suspendedRejection } = await customerService.resolveCheckoutCustomer(req);
+    if (suspendedRejection) {
+      return res.status(403).json({
+        error: 'Il tuo account cliente risulta sospeso. Contatta Mama Sam Mini Market per assistenza.'
+      });
+    }
+    const customerPhoneNormalized = normalizeCustomerPhone(sanitizedPhone) || '';
+
     // Load products from Supabase (or local fallback) to check authoritative prices and availability
     let products: any[] = [];
     if (isServerSupabaseConfigured() && supabaseServer) {
@@ -2197,8 +2227,10 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       orderNumber,
       createdAt: new Date().toISOString(),
       status: 'pending',
-      customerName: sanitizedName,
+      customerId: authenticatedCustomer?.id || null,
+      customerName: authenticatedCustomer?.displayName && sanitizedName === 'Cliente' ? authenticatedCustomer.displayName : sanitizedName,
       customerPhone: sanitizedPhone,
+      customerPhoneNormalized,
       customerEmail: sanitizedEmail,
       pickupTimePreference: pickupTimePreference || 'In circa 30 minuti',
       customerNote: sanitizedNote,
@@ -2216,8 +2248,10 @@ app.post('/api/orders', async (req: Request, res: Response) => {
           id: newOrder.id,
           order_number: newOrder.orderNumber,
           status: 'pending',
+          customer_id: newOrder.customerId,
           customer_name: newOrder.customerName,
           customer_phone: newOrder.customerPhone,
+          customer_phone_normalized: newOrder.customerPhoneNormalized,
           customer_email: newOrder.customerEmail,
           pickup_time_preference: newOrder.pickupTimePreference,
           customer_note: newOrder.customerNote,
@@ -2271,6 +2305,9 @@ app.post('/api/orders', async (req: Request, res: Response) => {
     writeData('products.json', products);
     writeData('orders.json', orders);
 
+    // Link order to matching customer account & emit real-time notification + live SSE update
+    await customerService.linkOrderToCustomerAndNotify(newOrder);
+
     // Save idempotency record if key was provided
     if (idempotencyKey) {
       idempotencyStore.set(idempotencyKey, {
@@ -2301,13 +2338,22 @@ app.patch('/api/orders/:id/status', requireAdminAuth, async (req: Request, res: 
     return res.status(400).json({ error: 'Transizione stato ordine non valida.' });
   }
 
+  let updatedSupabaseOrder: any = null;
   if (isServerSupabaseConfigured() && supabaseServer) {
     try {
       const updateData: any = { status_updated_at: new Date().toISOString() };
       if (status) updateData.status = status;
       if (staffNotes !== undefined) updateData.staff_notes = String(staffNotes).substring(0, 500);
 
-      await supabaseServer.from('orders').update(updateData).eq('id', req.params.id);
+      const { data: sbUpdated } = await supabaseServer
+        .from('orders')
+        .update(updateData)
+        .eq('id', req.params.id)
+        .select('*, order_items(*)')
+        .maybeSingle();
+      if (sbUpdated) {
+        updatedSupabaseOrder = toFrontendOrder(sbUpdated, sbUpdated.order_items || []);
+      }
     } catch (e) {
       console.warn('Supabase order status update error:', e);
     }
@@ -2316,20 +2362,28 @@ app.patch('/api/orders/:id/status', requireAdminAuth, async (req: Request, res: 
   const orders = readData<any[]>('orders.json', []);
   const index = orders.findIndex(o => o.id === req.params.id);
 
-  if (index === -1) {
+  if (index === -1 && !updatedSupabaseOrder) {
     return res.status(404).json({ error: 'Order not found' });
   }
 
-  if (status) {
-    orders[index].status = status;
-    orders[index].statusUpdatedAt = new Date().toISOString();
-  }
-  if (staffNotes !== undefined) {
-    orders[index].staffNotes = String(staffNotes).substring(0, 500);
+  let finalOrder = updatedSupabaseOrder;
+  if (index !== -1) {
+    if (status) {
+      orders[index].status = status;
+      orders[index].statusUpdatedAt = new Date().toISOString();
+    }
+    if (staffNotes !== undefined) {
+      orders[index].staffNotes = String(staffNotes).substring(0, 500);
+    }
+    writeData('orders.json', orders);
+    finalOrder = orders[index];
   }
 
-  writeData('orders.json', orders);
-  res.json(orders[index]);
+  if (status && finalOrder) {
+    await customerService.notifyCustomerOnOrderStatusChange(finalOrder, status);
+  }
+
+  res.json(finalOrder);
 });
 
 // ----------------- ADMIN AUTHENTICATION, SESSIONS & PASSWORD MANAGEMENT -----------------
@@ -3075,6 +3129,9 @@ app.post('/api/push/send', requireAdminAuth, async (req: Request, res: Response)
     res.status(500).json({ error: `Errore invio notifiche push: ${err.message || 'Unknown'}` });
   }
 });
+
+// Register Customer Account, Phone OTP, Notifications, Chat & Admin Customer Management routes
+customerService.registerRoutes(app);
 
 // Prevent unmatched /api/* requests from returning SPA HTML
 app.all('/api/*', (_req: Request, res: Response) => {

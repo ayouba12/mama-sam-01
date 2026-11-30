@@ -250,8 +250,10 @@ export function toFrontendOrder(row: any, items: any[] = []): any {
     id: row.id,
     orderNumber: row.order_number,
     status: row.status,
+    customerId: row.customer_id || null,
     customerName: row.customer_name,
     customerPhone: row.customer_phone,
+    customerPhoneNormalized: row.customer_phone_normalized || '',
     customerEmail: row.customer_email || '',
     pickupTimePreference: row.pickup_time_preference,
     customerNote: row.customer_note || '',
@@ -270,6 +272,50 @@ export function toFrontendOrder(row: any, items: any[] = []): any {
       lineTotal: Number(it.line_total),
       image: it.image || ''
     }))
+  };
+}
+
+export function toFrontendCustomer(row: any): any {
+  if (!row) return row;
+  return {
+    id: row.id,
+    phone: row.phone,
+    phoneRaw: row.phone_raw || row.phone,
+    displayName: row.display_name || '',
+    role: 'customer',
+    status: row.status === 'suspended' ? 'suspended' : 'active',
+    tokenVersion: Number(row.token_version || 1),
+    phoneVerifiedAt: row.phone_verified_at,
+    lastLoginAt: row.last_login_at || undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+export function toFrontendCustomerNotification(row: any): any {
+  if (!row) return row;
+  return {
+    id: row.id,
+    customerId: row.customer_id,
+    type: row.type,
+    title: row.title,
+    body: row.body,
+    orderId: row.order_id || null,
+    isRead: Boolean(row.is_read),
+    createdAt: row.created_at
+  };
+}
+
+export function toFrontendCustomerMessage(row: any): any {
+  if (!row) return row;
+  return {
+    id: row.id,
+    customerId: row.customer_id,
+    senderRole: row.sender_role === 'admin' ? 'admin' : 'customer',
+    body: row.body,
+    readByCustomer: Boolean(row.read_by_customer),
+    readByAdmin: Boolean(row.read_by_admin),
+    createdAt: row.created_at
   };
 }
 

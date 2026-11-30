@@ -148,8 +148,10 @@ CREATE TABLE IF NOT EXISTS public.orders (
   id TEXT PRIMARY KEY,
   order_number TEXT UNIQUE NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'preparing', 'ready', 'completed', 'collected', 'cancelled')),
+  customer_id TEXT,
   customer_name TEXT NOT NULL,
   customer_phone TEXT NOT NULL,
+  customer_phone_normalized TEXT,
   customer_email TEXT,
   pickup_time_preference TEXT NOT NULL,
   customer_note TEXT,
@@ -161,7 +163,12 @@ CREATE TABLE IF NOT EXISTS public.orders (
   created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS customer_id TEXT;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS customer_phone_normalized TEXT;
+
 CREATE INDEX IF NOT EXISTS idx_orders_status ON public.orders(status);
+CREATE INDEX IF NOT EXISTS idx_orders_customer_id ON public.orders(customer_id);
+CREATE INDEX IF NOT EXISTS idx_orders_phone_norm ON public.orders(customer_phone_normalized);
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON public.orders(created_at DESC);
 
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
@@ -391,3 +398,88 @@ $$;
 
 REVOKE ALL ON FUNCTION public.decrement_product_stock(TEXT, INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.decrement_product_stock(TEXT, INTEGER) TO service_role;
+
+-- --------------------------------------------------------------------
+-- 10. Customer Accounts, Phone OTP Challenges, Notifications & Private Chat
+-- --------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.customers (
+  id TEXT PRIMARY KEY,
+  phone TEXT UNIQUE NOT NULL,
+  phone_raw TEXT,
+  display_name TEXT DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'customer' CHECK (role = 'customer'),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+  token_version INTEGER NOT NULL DEFAULT 1,
+  phone_verified_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+  last_login_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+CREATE INDEX IF NOT EXISTS idx_customers_phone ON public.customers(phone);
+CREATE INDEX IF NOT EXISTS idx_customers_status ON public.customers(status);
+
+ALTER TABLE public.customers ENABLE ROW LEVEL SECURITY;
+
+-- Only admins can manage customer accounts directly via authenticated SQL client; server service_role handles OTP login
+DROP POLICY IF EXISTS "customers_admin_all" ON public.customers;
+CREATE POLICY "customers_admin_all" ON public.customers
+  FOR ALL TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+-- OTP Verification Challenges (Strict server-only access via service_role; zero public access)
+CREATE TABLE IF NOT EXISTS public.otp_challenges (
+  id TEXT PRIMARY KEY,
+  phone TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  salt TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+CREATE INDEX IF NOT EXISTS idx_otp_challenges_phone ON public.otp_challenges(phone);
+ALTER TABLE public.otp_challenges ENABLE ROW LEVEL SECURITY;
+
+-- Customer In-App Notifications
+CREATE TABLE IF NOT EXISTS public.customer_notifications (
+  id TEXT PRIMARY KEY,
+  customer_id TEXT NOT NULL REFERENCES public.customers(id) ON DELETE CASCADE,
+  type TEXT NOT NULL CHECK (type IN ('order_confirmed', 'order_status', 'order_ready', 'new_message', 'account_update')),
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  order_id TEXT,
+  is_read BOOLEAN NOT NULL DEFAULT false,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+CREATE INDEX IF NOT EXISTS idx_customer_notifications_cid ON public.customer_notifications(customer_id, created_at DESC);
+ALTER TABLE public.customer_notifications ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "customer_notifications_admin_all" ON public.customer_notifications;
+CREATE POLICY "customer_notifications_admin_all" ON public.customer_notifications
+  FOR ALL TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+-- Private Customer <-> Admin Messages
+CREATE TABLE IF NOT EXISTS public.customer_messages (
+  id TEXT PRIMARY KEY,
+  customer_id TEXT NOT NULL REFERENCES public.customers(id) ON DELETE CASCADE,
+  sender_role TEXT NOT NULL CHECK (sender_role IN ('customer', 'admin')),
+  body TEXT NOT NULL,
+  read_by_customer BOOLEAN NOT NULL DEFAULT false,
+  read_by_admin BOOLEAN NOT NULL DEFAULT false,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+CREATE INDEX IF NOT EXISTS idx_customer_messages_cid ON public.customer_messages(customer_id, created_at ASC);
+ALTER TABLE public.customer_messages ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "customer_messages_admin_all" ON public.customer_messages;
+CREATE POLICY "customer_messages_admin_all" ON public.customer_messages
+  FOR ALL TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());

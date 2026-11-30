@@ -1,13 +1,14 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   X, 
   MapPin, 
   CheckCircle2, 
   MessageCircle, 
   AlertCircle,
-  Info
+  Info,
+  ShieldCheck
 } from 'lucide-react';
-import { CartItem, Order, StoreSettings } from '../types';
+import { CartItem, CustomerAccount, Order, StoreSettings } from '../types';
 import { getContainsList } from '../utils/allergenHelper';
 
 interface CheckoutModalProps {
@@ -16,6 +17,9 @@ interface CheckoutModalProps {
   items: CartItem[];
   settings: StoreSettings;
   onOrderSuccess: (order: Order) => void;
+  customer?: CustomerAccount | null;
+  customerToken?: string;
+  onOpenCustomerPortal?: (tab?: 'orders' | 'notifications' | 'messages' | 'profile') => void;
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
@@ -23,7 +27,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onClose,
   items,
   settings,
-  onOrderSuccess
+  onOrderSuccess,
+  customer = null,
+  customerToken = '',
+  onOpenCustomerPortal
 }) => {
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -33,6 +40,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
+
+  useEffect(() => {
+    if (isOpen && customer) {
+      setCustomerPhone(prev => (prev.trim() ? prev : customer.phone));
+      if (customer.displayName) {
+        setCustomerName(prev => (prev.trim() ? prev : customer.displayName!));
+      }
+    }
+  }, [isOpen, customer]);
 
   const subtotal = Number(
     items.reduce((sum, item) => sum + (item.product.price != null ? item.product.price : 0) * item.quantity, 0).toFixed(2)
@@ -65,9 +81,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         }))
       };
 
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (customerToken) {
+        headers.Authorization = `Bearer ${customerToken}`;
+      }
+
       const res = await fetch('/api/orders', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(payload)
       });
 
@@ -170,6 +191,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
               {/* Actions */}
               <div className="pt-2 space-y-2">
+                {onOpenCustomerPortal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenCustomerPortal('orders');
+                    }}
+                    className="w-full py-3 px-4 bg-[#124b2e] hover:bg-[#0e3b24] text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-emerald-300" />
+                    <span>Segui lo Stato nell’Area Cliente</span>
+                  </button>
+                )}
+
                 <button
                   onClick={handleWhatsAppShare}
                   className="w-full py-3 px-4 bg-[#128c7e] hover:bg-[#075e54] text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
@@ -204,6 +239,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
                 <span className="font-bold text-emerald-700">RITIRO GRATUITO</span>
               </div>
+
+              {customer && (
+                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-950 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#124b2e] shrink-0" />
+                  <span>
+                    Connesso con <strong>{customer.phone}</strong> — questo ordine sarà salvato automaticamente nel tuo account.
+                  </span>
+                </div>
+              )}
 
               {/* Order Items Breakdown (Clean & scannable) */}
               <div className="p-3 bg-stone-50 rounded-xl border border-stone-200 text-xs space-y-2">

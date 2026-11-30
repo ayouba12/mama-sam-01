@@ -18,6 +18,8 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { NotificationPreferencesModal } from './components/NotificationPreferencesModal';
 import { usePushNotifications } from './hooks/usePushNotifications';
 import { usePWAInstall } from './hooks/usePWAInstall';
+import { useCustomerSession } from './hooks/useCustomerSession';
+import type { CustomerPortalTab } from './components/CustomerPortal';
 
 import { ShoppingBag, ArrowRight } from 'lucide-react';
 import { Product, Recipe, Review, StoreSettings, CartItem, Order } from './types';
@@ -28,6 +30,7 @@ const CheckoutModal = lazy(() => import('./components/CheckoutModal').then(m => 
 const RecipeModal = lazy(() => import('./components/RecipeModal').then(m => ({ default: m.RecipeModal })));
 const BiometricsModal = lazy(() => import('./components/BiometricsModal').then(m => ({ default: m.BiometricsModal })));
 const AdminPortal = lazy(() => import('./components/AdminPortal').then(m => ({ default: m.AdminPortal })));
+const CustomerPortal = lazy(() => import('./components/CustomerPortal').then(m => ({ default: m.CustomerPortal })));
 const AllergenInfoModal = lazy(() => import('./components/AllergenInfoModal').then(m => ({ default: m.AllergenInfoModal })));
 const LegalNoticeModal = lazy(() => import('./components/LegalNoticeModal').then(m => ({ default: m.LegalNoticeModal })));
 
@@ -77,17 +80,28 @@ export default function App() {
   const [isAllergenInfoOpen, setIsAllergenInfoOpen] = useState(false);
   const [isLegalNoticeOpen, setIsLegalNoticeOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  const [isCustomerPortalOpen, setIsCustomerPortalOpen] = useState(false);
+  const [customerPortalTab, setCustomerPortalTab] = useState<CustomerPortalTab>('orders');
 
   const push = usePushNotifications();
   const pwa = usePWAInstall();
+  const customerSession = useCustomerSession();
 
-  // Direct access to Admin via URL hash (#admin) or query (?admin=true)
+  const openCustomerPortal = useCallback((tab: CustomerPortalTab = 'orders') => {
+    setCustomerPortalTab(tab);
+    setIsCustomerPortalOpen(true);
+  }, []);
+
+  // Direct access to Admin (#admin) or Customer Account (#account / #area-cliente)
   useEffect(() => {
     const handleUrlRoute = () => {
       const hash = window.location.hash.toLowerCase();
       const params = new URLSearchParams(window.location.search);
       if (hash === '#admin' || hash === '#portal' || params.get('admin') === 'true') {
         setIsAdminOpen(true);
+      } else if (hash === '#account' || hash === '#area-cliente' || hash === '#clienti') {
+        setCustomerPortalTab('orders');
+        setIsCustomerPortalOpen(true);
       }
     };
     handleUrlRoute();
@@ -237,6 +251,9 @@ export default function App() {
         isPushSubscribed={push.isSubscribed}
         canInstallPWA={pwa.canInstall}
         onInstallPWA={pwa.promptInstall}
+        customer={customerSession.customer}
+        customerUnreadCount={customerSession.totalUnreadCount}
+        onOpenCustomerPortal={openCustomerPortal}
       />
 
       <main className="flex-1">
@@ -315,6 +332,7 @@ export default function App() {
         onOpenAllergenInfo={() => setIsAllergenInfoOpen(true)}
         onOpenLegalNotice={() => setIsLegalNoticeOpen(true)}
         onOpenNotifications={() => setIsNotificationsOpen(true)}
+        onOpenCustomerPortal={openCustomerPortal}
         canInstallPWA={pwa.canInstall}
         onInstallPWA={pwa.promptInstall}
       />
@@ -370,8 +388,14 @@ export default function App() {
             onClose={() => setIsCheckoutOpen(false)}
             items={cart}
             settings={settings}
+            customer={customerSession.customer}
+            customerToken={customerSession.token}
+            onOpenCustomerPortal={openCustomerPortal}
             onOrderSuccess={(_order: Order) => {
               setCart([]);
+              if (customerSession.isAuthenticated) {
+                customerSession.refreshCustomerData(undefined, { silent: true });
+              }
             }}
           />
         )}
@@ -420,6 +444,40 @@ export default function App() {
             onRefreshProducts={loadInitialData}
             settings={settings}
             onUpdateSettings={setSettings}
+          />
+        )}
+
+        {isCustomerPortalOpen && (
+          <CustomerPortal
+            isOpen={isCustomerPortalOpen}
+            onClose={() => {
+              setIsCustomerPortalOpen(false);
+              const h = window.location.hash.toLowerCase();
+              if (h === '#account' || h === '#area-cliente' || h === '#clienti') {
+                history.replaceState(null, '', window.location.pathname + window.location.search);
+              }
+            }}
+            initialTab={customerPortalTab}
+            settings={settings}
+            isAuthenticated={customerSession.isAuthenticated}
+            customer={customerSession.customer}
+            orders={customerSession.orders}
+            notifications={customerSession.notifications}
+            messages={customerSession.messages}
+            loadingData={customerSession.loadingData}
+            sseConnected={customerSession.sseConnected}
+            statusNotice={customerSession.statusNotice}
+            unreadNotificationsCount={customerSession.unreadNotificationsCount}
+            unreadMessagesCount={customerSession.unreadMessagesCount}
+            onAuthenticated={customerSession.setAuthenticatedSession}
+            onRefreshData={() => customerSession.refreshCustomerData()}
+            onFetchChatMessages={() => customerSession.fetchChatMessages()}
+            onLogout={customerSession.logout}
+            onMarkNotificationRead={customerSession.markNotificationRead}
+            onMarkAllNotificationsRead={customerSession.markAllNotificationsRead}
+            onSendMessage={customerSession.sendMessage}
+            onUpdateDisplayName={customerSession.updateDisplayName}
+            onOpenPushPreferences={() => setIsNotificationsOpen(true)}
           />
         )}
       </Suspense>

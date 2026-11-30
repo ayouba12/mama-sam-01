@@ -127,15 +127,17 @@ export interface Order {
   orderNumber: string;
   createdAt: string;
   status: OrderStatus;
+  customerId?: string | null;
   customerName: string;
   customerPhone: string;
+  customerPhoneNormalized?: string;
   customerEmail: string;
   pickupTimePreference: string;
   customerNote?: string;
   items: OrderItem[];
   subtotal: number;
   total: number;
-  paymentMethod: 'Pay at Store (Cash / Card / Satispay)';
+  paymentMethod: 'Pay at Store (Cash / Card / Satispay)' | string;
   staffNotes?: string;
   statusUpdatedAt?: string;
 }
@@ -162,4 +164,62 @@ export interface Review {
   rating: number;
   content: string;
   storeResponse?: string;
+}
+
+export interface CustomerAccount {
+  id: string;
+  phone: string;
+  phoneRaw?: string;
+  displayName?: string;
+  role: 'customer';
+  status: 'active' | 'suspended';
+  phoneVerifiedAt: string;
+  lastLoginAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+  ordersCount?: number;
+  totalSpent?: number;
+  unreadNotificationsCount?: number;
+  unreadMessagesCount?: number;
+  lastOrderAt?: string | null;
+}
+
+export type CustomerNotificationType =
+  | 'order_confirmed'
+  | 'order_status'
+  | 'order_ready'
+  | 'new_message'
+  | 'account_update';
+
+export interface CustomerNotification {
+  id: string;
+  customerId: string;
+  type: CustomerNotificationType;
+  title: string;
+  body: string;
+  orderId?: string | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface CustomerChatMessage {
+  id: string;
+  customerId: string;
+  senderRole: 'customer' | 'admin';
+  body: string;
+  readByCustomer: boolean;
+  readByAdmin: boolean;
+  createdAt: string;
+}
+
+export interface AdminConversationSummary {
+  customerId: string;
+  customerPhone: string;
+  customerName: string;
+  customerStatus: 'active' | 'suspended';
+  lastMessage: string;
+  lastMessageAt: string | null;
+  lastSenderRole: 'customer' | 'admin' | null;
+  unreadCount: number;
+  totalMessages: number;
 }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { MapPin, Phone, Mail, ShieldCheck, MessageCircle, Bell } from 'lucide-react';
+import { MapPin, Phone, Mail, ShieldCheck, MessageCircle, Bell, User } from 'lucide-react';
 import { StoreSettings } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -12,6 +12,7 @@ interface FooterProps {
   onOpenAllergenInfo?: () => void;
   onOpenLegalNotice?: () => void;
   onOpenNotifications?: () => void;
+  onOpenCustomerPortal?: (tab?: 'orders' | 'notifications' | 'messages' | 'profile') => void;
   canInstallPWA?: boolean;
   onInstallPWA?: () => Promise<boolean>;
 }
@@ -25,6 +26,7 @@ export const Footer: React.FC<FooterProps> = ({
   onOpenAllergenInfo,
   onOpenLegalNotice,
   onOpenNotifications,
+  onOpenCustomerPortal,
   canInstallPWA = false,
   onInstallPWA
 }) => {
@@ -145,6 +147,18 @@ export const Footer: React.FC<FooterProps> = ({
               <li className="text-slate-400">
                 <span className="text-white block font-medium">Domenica:</span> {settings.hoursSun}
               </li>
+              {onOpenCustomerPortal && (
+                <li className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onOpenCustomerPortal('orders')}
+                    className="inline-flex items-center gap-1.5 text-emerald-300 hover:text-emerald-200 font-semibold transition-colors cursor-pointer"
+                  >
+                    <User className="w-3.5 h-3.5" />
+                    <span>Area Cliente &amp; I Miei Ordini</span>
+                  </button>
+                </li>
+              )}
               {onOpenNotifications && (
                 <li className="pt-1.5">
                   <button
