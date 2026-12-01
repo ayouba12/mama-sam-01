@@ -20,9 +20,11 @@ const supabaseUrl = normalizeSupabaseUrl(rawUrl);
 const serviceRoleKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 const anonKey = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || '';
 
+export const hasServerServiceRoleKey = Boolean(serviceRoleKey && serviceRoleKey.length > 20);
+
 export const isServerSupabaseConfigured = (): boolean => {
   const hasUrl = Boolean(supabaseUrl && supabaseUrl.startsWith('https://') && !supabaseUrl.includes('your-project'));
-  const hasKey = Boolean((serviceRoleKey && serviceRoleKey.length > 20) || (anonKey && anonKey.length > 20));
+  const hasKey = Boolean(hasServerServiceRoleKey || (anonKey && anonKey.length > 20));
   return hasUrl && hasKey;
 };
 
@@ -44,13 +46,19 @@ export interface SupabaseHealthStatus {
   connected: boolean;
   apiReachable?: boolean;
   schemaReady?: boolean;
+  customersSchemaReady?: boolean;
   hasServiceRoleKey: boolean;
   url: string;
   reason?: string;
+  warnings?: string[];
   tables?: {
     products: number;
     categories: number;
     orders: number;
+    customers: number;
+    customerNotifications: number;
+    customerMessages: number;
+    ordersCustomerColumns: boolean;
     recipes?: number;
     reviews?: number;
     settings: boolean;
@@ -70,14 +78,29 @@ export async function testSupabaseConnection(): Promise<SupabaseHealthStatus> {
       connected: false,
       apiReachable: false,
       schemaReady: false,
-      hasServiceRoleKey: Boolean(serviceRoleKey),
+      customersSchemaReady: false,
+      hasServiceRoleKey: hasServerServiceRoleKey,
       url: supabaseUrl ? supabaseUrl.replace(/https:\/\/[^.]+\./, 'https://***.') : 'Not configured',
       reason: 'Variabili SUPABASE_URL e chiavi API non ancora configurate nell’ambiente.'
     };
   }
 
   try {
-    const [prodRes, catRes, ordRes, setRes, rolesRes, recRes, revRes, bucketRes] = await Promise.all([
+    const [
+      prodRes,
+      catRes,
+      ordRes,
+      setRes,
+      rolesRes,
+      recRes,
+      revRes,
+      custRes,
+      notifRes,
+      msgRes,
+      otpRes,
+      ordColsRes,
+      bucketRes
+    ] = await Promise.all([
       supabaseServer.from('products').select('id', { count: 'exact', head: true }),
       supabaseServer.from('categories').select('id', { count: 'exact', head: true }),
       supabaseServer.from('orders').select('id', { count: 'exact', head: true }),
@@ -85,6 +108,11 @@ export async function testSupabaseConnection(): Promise<SupabaseHealthStatus> {
       supabaseServer.from('user_roles').select('id', { count: 'exact', head: true }),
       supabaseServer.from('recipes').select('id', { count: 'exact', head: true }),
       supabaseServer.from('reviews').select('id', { count: 'exact', head: true }),
+      supabaseServer.from('customers').select('id', { count: 'exact', head: true }),
+      supabaseServer.from('customer_notifications').select('id', { count: 'exact', head: true }),
+      supabaseServer.from('customer_messages').select('id', { count: 'exact', head: true }),
+      supabaseServer.from('otp_challenges').select('id', { count: 'exact', head: true }),
+      supabaseServer.from('orders').select('id, customer_id, customer_phone_normalized').limit(1),
       supabaseServer.storage.getBucket('product-images').catch(() => ({ data: null, error: null }))
     ]);
 
@@ -94,6 +122,13 @@ export async function testSupabaseConnection(): Promise<SupabaseHealthStatus> {
       !ordRes.error &&
       !setRes.error &&
       !rolesRes.error;
+
+    const customersSchemaReady =
+      !custRes.error &&
+      !notifRes.error &&
+      !msgRes.error &&
+      !otpRes.error &&
+      !ordColsRes.error;
 
     const networkError =
       prodRes.error?.message?.toLowerCase().includes('fetch failed') ||
@@ -106,14 +141,31 @@ export async function testSupabaseConnection(): Promise<SupabaseHealthStatus> {
       catRes.error?.message ||
       ordRes.error?.message ||
       setRes.error?.message ||
-      rolesRes.error?.message;
+      rolesRes.error?.message ||
+      custRes.error?.message ||
+      ordColsRes.error?.message;
+
+    const warnings: string[] = [];
+    if (!hasServerServiceRoleKey) {
+      warnings.push(
+        'Manca la variabile server SUPABASE_SERVICE_ROLE_KEY (o SUPABASE_SECRET_KEY): con la sola chiave anon/publishable, le regole RLS di Supabase bloccano la lettura degli ordini e il salvataggio dei clienti.'
+      );
+    }
+    if (apiReachable && !schemaReady) {
+      warnings.push(
+        'Le tabelle principali PostgreSQL non risultano ancora create su Supabase. Esegui supabase/schema.sql nell’SQL Editor di Supabase.'
+      );
+    } else if (apiReachable && schemaReady && !customersSchemaReady) {
+      warnings.push(
+        'Le tabelle clienti (customers / customer_notifications / customer_messages) o le colonne customer_id su orders non sono ancora presenti su Supabase. Riesegui lo script SQL aggiornato nell’SQL Editor di Supabase.'
+      );
+    }
 
     let reason: string | undefined;
     if (!apiReachable) {
       reason = 'Impossibile raggiungere l’URL del progetto Supabase configurato.';
-    } else if (!schemaReady) {
-      reason =
-        'Progetto Supabase collegato via API, ma le tabelle PostgreSQL non esistono ancora. Esegui lo script SQL di migrazione qui sotto nell’SQL Editor del nuovo progetto.';
+    } else if (warnings.length > 0) {
+      reason = warnings[0];
     }
 
     return {
@@ -121,13 +173,19 @@ export async function testSupabaseConnection(): Promise<SupabaseHealthStatus> {
       connected: isConnected,
       apiReachable,
       schemaReady,
-      hasServiceRoleKey: Boolean(serviceRoleKey),
+      customersSchemaReady,
+      hasServiceRoleKey: hasServerServiceRoleKey,
       url: supabaseUrl.replace(/https:\/\/([^.]+)\./, (_, id) => `https://${id.substring(0, 4)}***.`),
       reason,
+      warnings,
       tables: {
         products: !prodRes.error ? (prodRes.count ?? 0) : 0,
         categories: !catRes.error ? (catRes.count ?? 0) : 0,
         orders: !ordRes.error ? (ordRes.count ?? 0) : 0,
+        customers: !custRes.error ? (custRes.count ?? 0) : 0,
+        customerNotifications: !notifRes.error ? (notifRes.count ?? 0) : 0,
+        customerMessages: !msgRes.error ? (msgRes.count ?? 0) : 0,
+        ordersCustomerColumns: !ordColsRes.error,
         recipes: !recRes.error ? (recRes.count ?? 0) : 0,
         reviews: !revRes.error ? (revRes.count ?? 0) : 0,
         settings: !setRes.error,
@@ -145,7 +203,8 @@ export async function testSupabaseConnection(): Promise<SupabaseHealthStatus> {
       connected: false,
       apiReachable: false,
       schemaReady: false,
-      hasServiceRoleKey: Boolean(serviceRoleKey),
+      customersSchemaReady: false,
+      hasServiceRoleKey: hasServerServiceRoleKey,
       url: supabaseUrl.replace(/https:\/\/([^.]+)\./, (_, id) => `https://${id.substring(0, 4)}***.`),
       reason: 'Errore di connessione verso il progetto Supabase.',
       error: err.message || 'Failed to ping Supabase backend.'

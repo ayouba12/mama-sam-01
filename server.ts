@@ -11,7 +11,8 @@ import * as webpushNs from 'web-push';
 const webpush = ((webpushNs as any).default || webpushNs) as typeof import('web-push');
 import { 
   supabaseServer, 
-  isServerSupabaseConfigured, 
+  isServerSupabaseConfigured,
+  hasServerServiceRoleKey,
   testSupabaseConnection,
   toFrontendProduct,
   toDbProduct,
@@ -447,6 +448,10 @@ function readData<T>(file: string, fallback: T): T {
 function writeData<T>(file: string, data: T): void {
   try {
     const filePath = getWritableFilePath(file);
+    const parentDir = path.dirname(filePath);
+    if (!fs.existsSync(parentDir)) {
+      fs.mkdirSync(parentDir, { recursive: true });
+    }
     const tempPath = `${filePath}.${Date.now()}.tmp`;
     fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf-8');
     fs.renameSync(tempPath, filePath);
@@ -929,6 +934,7 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
 const customerService = createCustomerService({
   supabaseServer,
   isServerSupabaseConfigured,
+  hasServerServiceRoleKey,
   toFrontendOrder,
   toFrontendCustomer,
   toFrontendCustomerNotification,
@@ -1221,6 +1227,58 @@ async function syncAllLocalDataToSupabase(onlyIfEmpty = false) {
     console.warn('[Supabase Sync] Role sync note:', roleErr?.message || roleErr);
   }
 
+  // 8. Sync any local-only customers and orders when service role & tables are ready
+  let customersSynced = 0;
+  let ordersSynced = 0;
+  if (hasServerServiceRoleKey) {
+    const localCustomers = readData<any[]>('customers.json', []);
+    if (localCustomers.length > 0 && health.customersSchemaReady) {
+      try {
+        const custRows = localCustomers.map(c => ({
+          id: c.id,
+          phone: c.phone,
+          phone_raw: c.phoneRaw || c.phone,
+          display_name: c.displayName || '',
+          role: 'customer',
+          status: c.status === 'suspended' ? 'suspended' : 'active',
+          token_version: Number(c.tokenVersion || 1),
+          phone_verified_at: c.phoneVerifiedAt || c.createdAt,
+          last_login_at: c.lastLoginAt || null,
+          created_at: c.createdAt,
+          updated_at: c.updatedAt
+        }));
+        const { error: custErr } = await supabaseServer
+          .from('customers')
+          .upsert(custRows, { onConflict: 'id' });
+        if (!custErr) {
+          customersSynced = custRows.length;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    const localOrders = readData<any[]>('orders.json', []);
+    if (localOrders.length > 0) {
+      try {
+        const { data: existingSbOrders, error: sbOrdCheckErr } = await supabaseServer
+          .from('orders')
+          .select('id');
+        if (!sbOrdCheckErr && Array.isArray(existingSbOrders)) {
+          const existingIds = new Set(existingSbOrders.map((o: any) => o.id));
+          for (const ord of localOrders) {
+            if (ord?.id && !existingIds.has(ord.id)) {
+              const resInsert = await insertOrderIntoSupabaseWithFallback(ord);
+              if (resInsert.inserted) ordersSynced += 1;
+            }
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+
   const updatedHealth = await testSupabaseConnection();
   return {
     skipped: false,
@@ -1230,7 +1288,9 @@ async function syncAllLocalDataToSupabase(onlyIfEmpty = false) {
       products: productsSynced,
       recipes: recipesSynced,
       reviews: reviewsSynced,
-      pushSubscriptions: pushSubsSynced
+      pushSubscriptions: pushSubsSynced,
+      customers: customersSynced,
+      orders: ordersSynced
     },
     status: updatedHealth
   };
@@ -2075,27 +2135,99 @@ app.delete('/api/upload/image/:filename', requireAdminAuth, async (req: Request,
 });
 
 // ----------------- ORDERS MANAGEMENT -----------------
-// Protected admin view for order list & customer info
-app.get('/api/orders', requireAdminAuth, async (_req: Request, res: Response) => {
-  if (isServerSupabaseConfigured() && supabaseServer) {
-    try {
-      const { data, error } = await supabaseServer
-        .from('orders')
-        .select('*, order_items(*)')
-        .order('created_at', { ascending: false });
+async function insertOrderIntoSupabaseWithFallback(newOrder: any): Promise<{ inserted: boolean; error?: string }> {
+  if (!isServerSupabaseConfigured() || !supabaseServer) {
+    return { inserted: false };
+  }
 
-      if (!error && Array.isArray(data)) {
-        const mapped = data.map(o => toFrontendOrder(o, o.order_items || []));
-        return res.json(mapped);
-      }
-    } catch (e) {
-      console.warn('Supabase orders fetch error, falling back to local file:', e);
+  const corePayload = {
+    id: newOrder.id,
+    order_number: newOrder.orderNumber,
+    status: newOrder.status || 'pending',
+    customer_name: newOrder.customerName,
+    customer_phone: newOrder.customerPhone,
+    customer_email: newOrder.customerEmail || '',
+    pickup_time_preference: newOrder.pickupTimePreference || 'In circa 30 minuti',
+    customer_note: newOrder.customerNote || '',
+    subtotal: Number(newOrder.subtotal || 0),
+    total: Number(newOrder.total || 0),
+    payment_method: newOrder.paymentMethod || 'Pagamento al Ritiro (Contanti / Carta / Satispay)',
+    staff_notes: newOrder.staffNotes || '',
+    created_at: newOrder.createdAt
+  };
+
+  const extendedPayload = {
+    ...corePayload,
+    customer_id: newOrder.customerId || null,
+    customer_phone_normalized: newOrder.customerPhoneNormalized || ''
+  };
+
+  let { error: orderErr } = await supabaseServer.from('orders').insert(extendedPayload);
+
+  if (orderErr) {
+    const errMsg = orderErr.message || '';
+    const isColumnMismatch =
+      errMsg.includes('customer_id') ||
+      errMsg.includes('customer_phone_normalized') ||
+      errMsg.includes('schema cache') ||
+      orderErr.code === '42703' ||
+      orderErr.code === 'PGRST204';
+
+    if (isColumnMismatch) {
+      console.warn('[Supabase orders] customer_id columns missing in schema, retrying core order insert:', errMsg);
+      const retryRes = await supabaseServer.from('orders').insert(corePayload);
+      orderErr = retryRes.error;
     }
   }
 
-  const orders = readData<any[]>('orders.json', []);
-  orders.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  res.json(orders);
+  if (orderErr) {
+    console.warn('[Supabase orders] insert error:', orderErr.message);
+    return { inserted: false, error: orderErr.message };
+  }
+
+  if (Array.isArray(newOrder.items) && newOrder.items.length > 0) {
+    const dbOrderItems = newOrder.items.map((it: any) => ({
+      order_id: newOrder.id,
+      product_id: it.productId,
+      product_name: it.productName,
+      package_size: it.packageSize || '1 pz',
+      unit_price: Number(it.unitPrice || 0),
+      quantity: Number(it.quantity || 1),
+      line_total: Number(it.lineTotal || 0),
+      image: it.image || ''
+    }));
+
+    const { error: itemsErr } = await supabaseServer.from('order_items').insert(dbOrderItems);
+    if (itemsErr) {
+      console.warn('[Supabase order_items] insert error:', itemsErr.message);
+    }
+  }
+
+  return { inserted: true };
+}
+
+// Protected admin view for order list & customer info (merges Supabase + local store so no orders are ever hidden)
+app.get('/api/orders', requireAdminAuth, async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const merged = await customerService.loadOrdersMerged();
+
+  // Opportunistically backfill local-only orders into Supabase if service role key is present
+  if (hasServerServiceRoleKey && isServerSupabaseConfigured() && supabaseServer) {
+    try {
+      const { data: sbIdsData, error: sbIdsErr } = await supabaseServer.from('orders').select('id');
+      if (!sbIdsErr && Array.isArray(sbIdsData)) {
+        const sbIdSet = new Set(sbIdsData.map((r: any) => r.id));
+        const localOnly = merged.filter((o: any) => o?.id && !sbIdSet.has(o.id));
+        for (const missingOrd of localOnly.slice(0, 10)) {
+          await insertOrderIntoSupabaseWithFallback(missingOrd);
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  res.json(merged);
 });
 
 // Place store pickup order with authoritative server recalculation & stock decrement
@@ -2244,56 +2376,37 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       staffNotes: ''
     };
 
-    // 1. Persist to Supabase if configured
+    // 1. Persist to Supabase if configured (explicit error checks + schema-drift fallback)
     if (isServerSupabaseConfigured() && supabaseServer) {
       try {
-        await supabaseServer.from('orders').insert({
-          id: newOrder.id,
-          order_number: newOrder.orderNumber,
-          status: 'pending',
-          customer_id: newOrder.customerId,
-          customer_name: newOrder.customerName,
-          customer_phone: newOrder.customerPhone,
-          customer_phone_normalized: newOrder.customerPhoneNormalized,
-          customer_email: newOrder.customerEmail,
-          pickup_time_preference: newOrder.pickupTimePreference,
-          customer_note: newOrder.customerNote,
-          subtotal: newOrder.subtotal,
-          total: newOrder.total,
-          payment_method: newOrder.paymentMethod,
-          staff_notes: '',
-          created_at: newOrder.createdAt
-        });
+        await insertOrderIntoSupabaseWithFallback(newOrder);
 
-        const dbOrderItems = newOrder.items.map((it: any) => ({
-          order_id: newOrder.id,
-          product_id: it.productId,
-          product_name: it.productName,
-          package_size: it.packageSize,
-          unit_price: it.unitPrice,
-          quantity: it.quantity,
-          line_total: it.lineTotal,
-          image: it.image
-        }));
-
-        await supabaseServer.from('order_items').insert(dbOrderItems);
-
-        // Decrement product stocks in Supabase
+        // Decrement product stocks in Supabase (RPC returns { error } instead of throwing)
         for (const it of newOrder.items) {
           try {
-            await supabaseServer.rpc('decrement_product_stock', {
+            const { error: rpcErr } = await supabaseServer.rpc('decrement_product_stock', {
               p_product_id: it.productId,
               p_quantity: it.quantity
             });
-          } catch {
-            const { data: prodData } = await supabaseServer.from('products').select('stock').eq('id', it.productId).single();
-            if (prodData) {
-              const newStock = Math.max(0, (prodData.stock || 0) - it.quantity);
-              await supabaseServer.from('products').update({
-                stock: newStock,
-                is_available: newStock > 0
-              }).eq('id', it.productId);
+            if (rpcErr) {
+              const { data: prodData } = await supabaseServer
+                .from('products')
+                .select('stock')
+                .eq('id', it.productId)
+                .maybeSingle();
+              if (prodData && prodData.stock != null) {
+                const newStock = Math.max(0, Number(prodData.stock || 0) - it.quantity);
+                await supabaseServer
+                  .from('products')
+                  .update({
+                    stock: newStock,
+                    is_available: newStock > 0
+                  })
+                  .eq('id', it.productId);
+              }
             }
+          } catch (stockErr) {
+            console.warn('Supabase stock decrement warning:', stockErr);
           }
         }
       } catch (sbOrderErr) {
@@ -2335,26 +2448,30 @@ app.post('/api/orders', async (req: Request, res: Response) => {
 
 // Update order status (Protected admin action)
 app.patch('/api/orders/:id/status', requireAdminAuth, async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   const { status, staffNotes } = req.body;
   const validStatuses = ['pending', 'confirmed', 'preparing', 'ready', 'completed', 'collected', 'cancelled'];
   if (status && !validStatuses.includes(status)) {
     return res.status(400).json({ error: 'Transizione stato ordine non valida.' });
   }
 
+  const nowIso = new Date().toISOString();
   let updatedSupabaseOrder: any = null;
   if (isServerSupabaseConfigured() && supabaseServer) {
     try {
-      const updateData: any = { status_updated_at: new Date().toISOString() };
+      const updateData: any = { status_updated_at: nowIso };
       if (status) updateData.status = status;
       if (staffNotes !== undefined) updateData.staff_notes = String(staffNotes).substring(0, 500);
 
-      const { data: sbUpdated } = await supabaseServer
+      const { data: sbUpdated, error: sbUpdErr } = await supabaseServer
         .from('orders')
         .update(updateData)
         .eq('id', req.params.id)
         .select('*, order_items(*)')
         .maybeSingle();
-      if (sbUpdated) {
+      if (sbUpdErr) {
+        console.warn('[Supabase orders] status update error:', sbUpdErr.message);
+      } else if (sbUpdated) {
         updatedSupabaseOrder = toFrontendOrder(sbUpdated, sbUpdated.order_items || []);
       }
     } catch (e) {
@@ -2373,13 +2490,26 @@ app.patch('/api/orders/:id/status', requireAdminAuth, async (req: Request, res: 
   if (index !== -1) {
     if (status) {
       orders[index].status = status;
-      orders[index].statusUpdatedAt = new Date().toISOString();
+      orders[index].statusUpdatedAt = nowIso;
     }
     if (staffNotes !== undefined) {
       orders[index].staffNotes = String(staffNotes).substring(0, 500);
     }
     writeData('orders.json', orders);
-    finalOrder = orders[index];
+    finalOrder = updatedSupabaseOrder
+      ? {
+          ...updatedSupabaseOrder,
+          status: orders[index].status,
+          statusUpdatedAt: orders[index].statusUpdatedAt,
+          staffNotes: orders[index].staffNotes,
+          customerId: updatedSupabaseOrder.customerId || orders[index].customerId || null,
+          items: updatedSupabaseOrder.items?.length ? updatedSupabaseOrder.items : (orders[index].items || [])
+        }
+      : orders[index];
+  } else if (updatedSupabaseOrder) {
+    orders.unshift(updatedSupabaseOrder);
+    writeData('orders.json', orders);
+    finalOrder = updatedSupabaseOrder;
   }
 
   if (status && finalOrder) {
@@ -2733,33 +2863,29 @@ app.post('/api/admin/logout', (req: Request, res: Response) => {
 
 // Admin dashboard analytics (Protected admin action)
 app.get('/api/admin/stats', requireAdminAuth, async (_req: Request, res: Response) => {
-  let orders: any[] = [];
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   let products: any[] = [];
-  let ordersLoadedFromSupabase = false;
 
   if (isServerSupabaseConfigured() && supabaseServer) {
     try {
-      const [ordRes, prodRes] = await Promise.all([
-        supabaseServer.from('orders').select('*').order('created_at', { ascending: false }),
-        supabaseServer.from('products').select('*')
-      ]);
-      if (!ordRes.error && Array.isArray(ordRes.data)) {
-        orders = ordRes.data.map(o => toFrontendOrder(o, []));
-        ordersLoadedFromSupabase = true;
-      }
+      const prodRes = await supabaseServer.from('products').select('*');
       if (!prodRes.error && Array.isArray(prodRes.data) && prodRes.data.length > 0) {
         products = prodRes.data.map(toFrontendProduct);
       }
     } catch (e) {
-      console.warn('Supabase stats query error, using local fallback:', e);
+      console.warn('Supabase stats products query error, using local fallback:', e);
     }
   }
 
-  if (!ordersLoadedFromSupabase) orders = readData<any[]>('orders.json', []);
   if (products.length === 0) products = readData<any[]>('products.json', []);
 
+  const [orders, customers] = await Promise.all([
+    customerService.loadOrdersMerged(),
+    customerService.loadAllCustomers()
+  ]);
+
   const totalOrders = orders.length;
-  const pendingOrders = orders.filter(o => o.status === 'pending').length;
+  const pendingOrders = orders.filter(o => o.status === 'pending' || o.status === 'confirmed').length;
   const preparingOrders = orders.filter(o => o.status === 'preparing').length;
   const readyOrders = orders.filter(o => o.status === 'ready').length;
   const collectedOrders = orders.filter(o => o.status === 'collected' || o.status === 'completed').length;
@@ -2773,8 +2899,8 @@ app.get('/api/admin/stats', requireAdminAuth, async (_req: Request, res: Respons
   const todayOrders = validOrders.filter(o => (o.createdAt || '').startsWith(todayStr));
   const todayRevenue = Number(todayOrders.reduce((sum, o) => sum + (o.total || 0), 0).toFixed(2));
 
-  const lowStockCount = products.filter(p => p.stock <= 15).length;
-  const outOfStockCount = products.filter(p => p.stock <= 0).length;
+  const lowStockCount = products.filter(p => p.stock != null && p.stock <= 15).length;
+  const outOfStockCount = products.filter(p => p.stock != null && p.stock <= 0).length;
 
   // Image audit breakdown
   const verifiedImagesCount = products.filter(p => p.imageStatus === 'verified' || !p.imageStatus).length;
@@ -2786,6 +2912,7 @@ app.get('/api/admin/stats', requireAdminAuth, async (_req: Request, res: Respons
     todayRevenue,
     totalOrders,
     todayOrdersCount: todayOrders.length,
+    customersCount: customers.length,
     statusCounts: {
       pending: pendingOrders,
       preparing: preparingOrders,

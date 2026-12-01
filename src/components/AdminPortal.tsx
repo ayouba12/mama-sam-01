@@ -207,6 +207,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [chatError, setChatError] = useState<string | null>(null);
   const adminChatBottomRef = useRef<HTMLDivElement | null>(null);
   const adminEventSourceRef = useRef<EventSource | null>(null);
+  const [supabaseStatus, setSupabaseStatus] = useState<any>(null);
+  const [supabaseSyncNotice, setSupabaseSyncNotice] = useState<string | null>(null);
+  const [supabaseSyncLoading, setSupabaseSyncLoading] = useState(false);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
 
   // Push Notifications admin controls
   const [pushStats, setPushStats] = useState<{
@@ -684,42 +688,40 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     const isSilent = Boolean(options?.silent);
     if (!isSilent) setOrdersLoading(true);
     try {
-      const [statsRes, ordersRes, catRes, pushRes, prodsRes, customersRes, convsRes] = await Promise.all([
-        fetch('/api/admin/stats', {
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
-        }),
-        fetch('/api/orders', {
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
-        }),
-        fetch('/api/categories', { headers: { Accept: 'application/json' } }).catch(() => null),
-        fetch('/api/push/stats', {
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
-        }).catch(() => null),
-        fetch('/api/products', { headers: { Accept: 'application/json' } }).catch(() => null),
-        fetch('/api/admin/customers', {
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
-        }).catch(() => null),
-        fetch('/api/admin/conversations', {
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
-        }).catch(() => null)
+      const authHeaders = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
+      const [statsRes, ordersRes, catRes, pushRes, prodsRes, customersRes, convsRes, sbStatusRes] = await Promise.all([
+        fetch('/api/admin/stats', { headers: authHeaders, cache: 'no-store' }).catch(() => null),
+        fetch('/api/orders', { headers: authHeaders, cache: 'no-store' }).catch(() => null),
+        fetch('/api/categories', { headers: { Accept: 'application/json' }, cache: 'no-store' }).catch(() => null),
+        fetch('/api/push/stats', { headers: authHeaders, cache: 'no-store' }).catch(() => null),
+        fetch('/api/products', { headers: { Accept: 'application/json' }, cache: 'no-store' }).catch(() => null),
+        fetch('/api/admin/customers', { headers: authHeaders, cache: 'no-store' }).catch(() => null),
+        fetch('/api/admin/conversations', { headers: authHeaders, cache: 'no-store' }).catch(() => null),
+        fetch('/api/admin/supabase-status', { headers: authHeaders, cache: 'no-store' }).catch(() => null)
       ]);
 
-      if (statsRes.status === 401 || ordersRes.status === 401) {
+      if (
+        statsRes?.status === 401 ||
+        ordersRes?.status === 401 ||
+        customersRes?.status === 401
+      ) {
         handleLogout();
         return;
       }
 
-      const [statsParsed, ordersParsed] = await Promise.all([
-        safeReadJson(statsRes),
-        safeReadJson<Order[]>(ordersRes)
-      ]);
-      if (!statsParsed.ok || !ordersParsed.ok || !Array.isArray(ordersParsed.data)) {
-        return;
+      if (statsRes && statsRes.ok) {
+        const statsParsed = await safeReadJson(statsRes);
+        if (statsParsed.ok && statsParsed.data) setStats(statsParsed.data);
       }
-      const statsData = statsParsed.data;
-      const ordersData: Order[] = ordersParsed.data;
-      setStats(statsData);
-      setOrders(ordersData);
+
+      let ordersData: Order[] | null = null;
+      if (ordersRes && ordersRes.ok) {
+        const ordersParsed = await safeReadJson<Order[]>(ordersRes);
+        if (ordersParsed.ok && Array.isArray(ordersParsed.data)) {
+          ordersData = ordersParsed.data;
+          setOrders(ordersData);
+        }
+      }
 
       if (catRes && catRes.ok) {
         const catParsed = await safeReadJson<any[]>(catRes);
@@ -737,6 +739,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         const convParsed = await safeReadJson<AdminConversationSummary[]>(convsRes);
         if (convParsed.ok && Array.isArray(convParsed.data)) setConversations(convParsed.data);
       }
+      if (sbStatusRes && sbStatusRes.ok) {
+        const sbParsed = await safeReadJson(sbStatusRes);
+        if (sbParsed.ok && sbParsed.data) setSupabaseStatus(sbParsed.data);
+      }
 
       let latestProducts = products;
       if (prodsRes && prodsRes.ok) {
@@ -747,40 +753,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       }
 
       let orderChimePlayed = false;
-      const incomingIds = new Set<string>(ordersData.map(o => o.id));
+      if (ordersData) {
+        const incomingIds = new Set<string>(ordersData.map(o => o.id));
 
-      if (!hasInitializedLiveAlertsRef.current) {
-        knownOrderIdsRef.current = incomingIds;
-        hasInitializedLiveAlertsRef.current = true;
-        const pendingOrders = ordersData.filter(o => o.status === 'pending');
-        if (pendingOrders.length > 0) {
-          setNewOrderAlertBanner({
-            orderNumber: pendingOrders[0].orderNumber,
-            customerName: pendingOrders[0].customerName,
-            total: pendingOrders[0].total,
-            count: pendingOrders.length
-          });
-          if (soundEnabledRef.current) {
-            playNewOrderSound();
-            orderChimePlayed = true;
+        if (!hasInitializedLiveAlertsRef.current) {
+          knownOrderIdsRef.current = incomingIds;
+          hasInitializedLiveAlertsRef.current = true;
+          const pendingOrders = ordersData.filter(o => o.status === 'pending');
+          if (pendingOrders.length > 0) {
+            setNewOrderAlertBanner({
+              orderNumber: pendingOrders[0].orderNumber,
+              customerName: pendingOrders[0].customerName,
+              total: pendingOrders[0].total,
+              count: pendingOrders.length
+            });
+            if (soundEnabledRef.current) {
+              playNewOrderSound();
+              orderChimePlayed = true;
+            }
           }
-        }
-      } else {
-        const prevOrderIds = knownOrderIdsRef.current || new Set<string>();
-        const newlyArrived = ordersData.filter(o => !prevOrderIds.has(o.id));
-        knownOrderIdsRef.current = incomingIds;
-        if (newlyArrived.length > 0) {
-          setNewOrderAlertBanner({
-            orderNumber: newlyArrived[0].orderNumber,
-            customerName: newlyArrived[0].customerName,
-            total: newlyArrived[0].total,
-            count: newlyArrived.length
-          });
-          if (soundEnabledRef.current) {
-            playNewOrderSound();
-            orderChimePlayed = true;
+        } else {
+          const prevOrderIds = knownOrderIdsRef.current || new Set<string>();
+          const newlyArrived = ordersData.filter(o => !prevOrderIds.has(o.id));
+          knownOrderIdsRef.current = incomingIds;
+          if (newlyArrived.length > 0) {
+            setNewOrderAlertBanner({
+              orderNumber: newlyArrived[0].orderNumber,
+              customerName: newlyArrived[0].customerName,
+              total: newlyArrived[0].total,
+              count: newlyArrived.length
+            });
+            if (soundEnabledRef.current) {
+              playNewOrderSound();
+              orderChimePlayed = true;
+            }
+            onRefreshProducts();
           }
-          onRefreshProducts();
         }
       }
 
@@ -789,6 +797,54 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       if (!isSilent) console.error(err);
     } finally {
       if (!isSilent) setOrdersLoading(false);
+    }
+  };
+
+  const handleManualRefreshDashboard = async () => {
+    if (!authToken || manualRefreshing) return;
+    setManualRefreshing(true);
+    await fetchDashboardData(authToken, { silent: true });
+    setManualRefreshing(false);
+  };
+
+  const handleTriggerSupabaseSync = async () => {
+    if (!authToken || supabaseSyncLoading) return;
+    setSupabaseSyncLoading(true);
+    setSupabaseSyncNotice(null);
+    try {
+      const res = await fetch('/api/admin/supabase/sync', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}`, Accept: 'application/json' }
+      });
+      const parsed = await safeReadJson(res);
+      if (!res.ok) {
+        throw new Error(extractApiErrorMessage(parsed.data, 'Sincronizzazione non riuscita.', res.status));
+      }
+      const s = parsed.data?.synced || {};
+      setSupabaseSyncNotice(
+        `Sincronizzazione completata: ${s.products ?? 0} prodotti, ${s.customers ?? 0} clienti, ${s.orders ?? 0} ordini.`
+      );
+      await fetchDashboardData(authToken, { silent: true });
+    } catch (err: any) {
+      setSupabaseSyncNotice(err?.message || 'Errore sincronizzazione Supabase.');
+    } finally {
+      setSupabaseSyncLoading(false);
+    }
+  };
+
+  const handleCopySchemaSql = async () => {
+    if (!authToken) return;
+    try {
+      const res = await fetch('/api/admin/schema-sql', {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      if (res.ok) {
+        const sql = await res.text();
+        await navigator.clipboard.writeText(sql);
+        setSupabaseSyncNotice('Script SQL (supabase/schema.sql) copiato negli appunti. Incollalo nell’SQL Editor di Supabase ed eseguilo.');
+      }
+    } catch {
+      setSupabaseSyncNotice('Impossibile copiare lo script SQL automaticamente. Aprilo dal file supabase/schema.sql nel repository.');
     }
   };
 
@@ -846,9 +902,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   useEffect(() => {
     if (isAuthenticated && authToken) {
-      fetchDashboardData();
+      fetchDashboardData(authToken, { silent: true });
     }
-  }, [isAuthenticated, authToken]);
+  }, [isAuthenticated, authToken, activeTab]);
 
   // Order Status update
   const handleUpdateOrderStatus = async (orderId: string, newStatus: OrderStatus, staffNotes?: string) => {
@@ -1309,6 +1365,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             {isAuthenticated && (
               <button
                 type="button"
+                onClick={handleManualRefreshDashboard}
+                disabled={manualRefreshing}
+                className="px-2.5 py-1.5 rounded-lg bg-emerald-800/80 hover:bg-emerald-800 text-emerald-100 border border-emerald-500/40 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors disabled:opacity-60"
+                title="Aggiorna ordini, clienti e messaggi"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-emerald-300 ${manualRefreshing ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">Aggiorna</span>
+              </button>
+            )}
+            {isAuthenticated && (
+              <button
+                type="button"
                 onClick={toggleSoundAlerts}
                 className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors border ${
                   soundAlertsEnabled
@@ -1603,6 +1671,53 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             {/* Main Content Area */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
 
+              {/* Supabase Schema / Service Role Diagnostic Warning (shown only when misconfigured) */}
+              {supabaseStatus?.configured &&
+                (!supabaseStatus.hasServiceRoleKey || !supabaseStatus.schemaReady || !supabaseStatus.customersSchemaReady) && (
+                  <div className="mb-5 p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2.5 shadow-2xs">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <div className="space-y-1 flex-1">
+                        <p className="font-bold text-amber-950">
+                          Configurazione Database Supabase Incompleta
+                        </p>
+                        <ul className="list-disc pl-4 space-y-0.5 text-amber-900">
+                          {!supabaseStatus.hasServiceRoleKey && (
+                            <li>
+                              Variabile server <code className="font-mono font-semibold">SUPABASE_SERVICE_ROLE_KEY</code> mancante: aggiungila alle Environment Variables di Vercel / server così il backend può leggere ordini e salvare account clienti superando le policy RLS.
+                            </li>
+                          )}
+                          {(!supabaseStatus.schemaReady || !supabaseStatus.customersSchemaReady) && (
+                            <li>
+                              Alcune tabelle o colonne clienti/ordini (<code className="font-mono">customers</code>, <code className="font-mono">orders.customer_id</code>) non sono ancora migrate nel progetto Supabase collegato. Copia ed esegui <code className="font-mono">supabase/schema.sql</code> nell’SQL Editor di Supabase.
+                            </li>
+                          )}
+                        </ul>
+                        {supabaseSyncNotice && (
+                          <p className="pt-1 font-semibold text-emerald-900">{supabaseSyncNotice}</p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pl-6">
+                      <button
+                        type="button"
+                        onClick={handleCopySchemaSql}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer"
+                      >
+                        Copia Script SQL (schema.sql)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleTriggerSupabaseSync}
+                        disabled={supabaseSyncLoading}
+                        className="px-3 py-1.5 rounded-lg bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        {supabaseSyncLoading ? 'Sincronizzazione...' : 'Sincronizza Dati su Supabase'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
               {/* Live Alert Banners (New Orders & Low Inventory) */}
               {(newOrderAlertBanner || lowStockAlertBanner) && (
                 <div className="space-y-2.5 mb-5">
@@ -1700,7 +1815,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </div>
 
                   {/* Stat Cards */}
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
                     <div className="bg-white p-4 rounded-xl border border-stone-200">
                       <span className="text-[11px] text-slate-500 font-medium">Total Orders</span>
                       <p className="text-2xl font-extrabold text-slate-900 mt-0.5">{stats.totalOrders}</p>
@@ -1721,7 +1836,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       <span className="text-[10px] text-amber-700 font-semibold">{stats.statusCounts.ready} ready now</span>
                     </div>
 
-                    <div className="bg-white p-4 rounded-xl border border-stone-200">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('customers')}
+                      className="bg-white p-4 rounded-xl border border-stone-200 text-left hover:border-emerald-300 transition-colors cursor-pointer"
+                    >
+                      <span className="text-[11px] text-slate-500 font-medium">Clienti Registrati</span>
+                      <p className="text-2xl font-extrabold text-[#124b2e] mt-0.5">{customersList.length}</p>
+                      <span className="text-[10px] text-emerald-700 font-semibold">Gestisci clienti →</span>
+                    </button>
+
+                    <div className="bg-white p-4 rounded-xl border border-stone-200 col-span-2 lg:col-span-1">
                       <span className="text-[11px] text-slate-500 font-medium">Active Products</span>
                       <p className="text-2xl font-extrabold text-slate-900 mt-0.5">{stats.inventory.totalProducts}</p>
                       <span className="text-[10px] text-rose-600 font-semibold">{stats.inventory.lowStockCount} low stock</span>

@@ -51,6 +51,7 @@ export interface CustomerMessageRecord {
 export interface CustomerRoutesDeps {
   supabaseServer: any;
   isServerSupabaseConfigured: () => boolean;
+  hasServerServiceRoleKey?: boolean;
   toFrontendOrder: (row: any, items?: any[]) => any;
   toFrontendCustomer: (row: any) => any;
   toFrontendCustomerNotification: (row: any) => any;
@@ -175,6 +176,7 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
   const {
     supabaseServer,
     isServerSupabaseConfigured,
+    hasServerServiceRoleKey = false,
     toFrontendOrder,
     toFrontendCustomer,
     toFrontendCustomerNotification,
@@ -187,8 +189,93 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
     IS_SERVERLESS
   } = deps;
 
+  function mergeCustomersList(sbList: CustomerRecord[], localList: CustomerRecord[]): CustomerRecord[] {
+    const byKey = new Map<string, CustomerRecord>();
+    const phoneToKey = new Map<string, string>();
+
+    const addOrMerge = (rec: CustomerRecord) => {
+      if (!rec || !rec.id || deletedCustomerIds.has(rec.id)) return;
+      const normPhone = normalizeCustomerPhone(rec.phone) || rec.phone;
+      const existingKeyByPhone = normPhone ? phoneToKey.get(normPhone) : undefined;
+      const existingKey = byKey.has(rec.id) ? rec.id : existingKeyByPhone;
+
+      if (!existingKey) {
+        const normalizedRec: CustomerRecord = {
+          ...rec,
+          phone: normPhone || rec.phone,
+          role: 'customer'
+        };
+        byKey.set(rec.id, normalizedRec);
+        if (normPhone) phoneToKey.set(normPhone, rec.id);
+        return;
+      }
+
+      const prev = byKey.get(existingKey)!;
+      const prevTime = new Date(prev.updatedAt || prev.createdAt || 0).getTime();
+      const recTime = new Date(rec.updatedAt || rec.createdAt || 0).getTime();
+      const newer = recTime > prevTime ? rec : prev;
+      const older = recTime > prevTime ? prev : rec;
+      byKey.set(existingKey, {
+        ...older,
+        ...newer,
+        id: prev.id,
+        displayName: newer.displayName || older.displayName || '',
+        role: 'customer'
+      });
+    };
+
+    for (const c of sbList) addOrMerge(c);
+    for (const c of localList) addOrMerge(c);
+
+    return Array.from(byKey.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
+  function mergeOrdersList(sbOrders: any[], localOrders: any[]): any[] {
+    const byId = new Map<string, any>();
+
+    for (const o of sbOrders) {
+      if (o?.id) byId.set(o.id, o);
+    }
+
+    for (const localOrd of localOrders) {
+      if (!localOrd?.id) continue;
+      const sbOrd = byId.get(localOrd.id);
+      if (!sbOrd) {
+        byId.set(localOrd.id, localOrd);
+      } else {
+        const sbUpdated = new Date(sbOrd.statusUpdatedAt || sbOrd.createdAt || 0).getTime();
+        const localUpdated = new Date(localOrd.statusUpdatedAt || localOrd.createdAt || 0).getTime();
+        const preferLocalStatus = localUpdated > sbUpdated;
+        byId.set(localOrd.id, {
+          ...localOrd,
+          ...sbOrd,
+          status: preferLocalStatus ? localOrd.status : sbOrd.status,
+          statusUpdatedAt: preferLocalStatus ? localOrd.statusUpdatedAt : sbOrd.statusUpdatedAt,
+          staffNotes: preferLocalStatus ? (localOrd.staffNotes ?? sbOrd.staffNotes) : (sbOrd.staffNotes ?? localOrd.staffNotes),
+          customerId: sbOrd.customerId || localOrd.customerId || null,
+          customerPhoneNormalized: sbOrd.customerPhoneNormalized || localOrd.customerPhoneNormalized || normalizeCustomerPhone(sbOrd.customerPhone || localOrd.customerPhone) || '',
+          items: Array.isArray(sbOrd.items) && sbOrd.items.length > 0
+            ? sbOrd.items
+            : (Array.isArray(localOrd.items) ? localOrd.items : [])
+        });
+      }
+    }
+
+    return Array.from(byId.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
   // ----------------- DATA LOAD / SAVE WITH SUPABASE DUAL-SYNC -----------------
   async function loadAllCustomers(): Promise<CustomerRecord[]> {
+    const localList = readData<CustomerRecord[]>('customers.json', []).filter(
+      c => c && !deletedCustomerIds.has(c.id)
+    );
+    let sbList: CustomerRecord[] = [];
+    let sbQueryable = false;
+
     if (isServerSupabaseConfigured() && supabaseServer) {
       try {
         const { data, error } = await supabaseServer
@@ -196,13 +283,54 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
           .select('*')
           .order('created_at', { ascending: false });
         if (!error && Array.isArray(data)) {
-          return data.map(toFrontendCustomer);
+          sbList = data.map(toFrontendCustomer);
+          sbQueryable = hasServerServiceRoleKey;
+        } else if (error) {
+          console.warn('[Supabase customers] loadAllCustomers error:', error.message);
         }
-      } catch {
-        // Fallback to local JSON
+      } catch (err: any) {
+        console.warn('[Supabase customers] loadAllCustomers exception:', err?.message || err);
       }
     }
-    return readData<CustomerRecord[]>('customers.json', []);
+
+    const merged = mergeCustomersList(sbList, localList);
+
+    // Opportunistically backfill any local-only customers into Supabase when service role is active
+    if (sbQueryable && supabaseServer && localList.length > 0) {
+      const sbPhones = new Set(sbList.map(c => normalizeCustomerPhone(c.phone) || c.phone));
+      const sbIds = new Set(sbList.map(c => c.id));
+      const missingInSb = localList.filter(c => {
+        const norm = normalizeCustomerPhone(c.phone) || c.phone;
+        return !sbIds.has(c.id) && !sbPhones.has(norm) && !deletedCustomerIds.has(c.id);
+      });
+      if (missingInSb.length > 0) {
+        try {
+          const { error: backfillErr } = await supabaseServer.from('customers').upsert(
+            missingInSb.map(c => ({
+              id: c.id,
+              phone: c.phone,
+              phone_raw: c.phoneRaw,
+              display_name: c.displayName || '',
+              role: 'customer',
+              status: c.status === 'suspended' ? 'suspended' : 'active',
+              token_version: Number(c.tokenVersion || 1),
+              phone_verified_at: c.phoneVerifiedAt,
+              last_login_at: c.lastLoginAt || null,
+              created_at: c.createdAt,
+              updated_at: c.updatedAt
+            })),
+            { onConflict: 'id' }
+          );
+          if (backfillErr) {
+            console.warn('[Supabase customers] backfill error:', backfillErr.message);
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
+    return merged;
   }
 
   async function findCustomerByIdDetailed(
@@ -220,10 +348,16 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
           .eq('id', customerId)
           .maybeSingle();
         if (!error) {
-          supabaseTableReady = true;
+          // Only trust empty SELECT as "table confirmed & row deleted" when using service_role (RLS bypassed).
+          // With anon key, customers RLS returns { data: null, error: null } for every row!
+          if (hasServerServiceRoleKey) {
+            supabaseTableReady = true;
+          }
           if (data) {
             return { customer: toFrontendCustomer(data), supabaseTableReady: true };
           }
+        } else {
+          console.warn('[Supabase customers] findCustomerById error:', error.message);
         }
       } catch {
         // Table not ready or unreachable -> fallback to local JSON
@@ -253,12 +387,15 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
         if (!error && data) {
           return toFrontendCustomer(data);
         }
+        if (error) {
+          console.warn('[Supabase customers] findCustomerByPhone error:', error.message);
+        }
       } catch {
         // Fallback
       }
     }
     const list = readData<CustomerRecord[]>('customers.json', []);
-    return list.find(c => c.phone === normalizedPhone) || null;
+    return list.find(c => (normalizeCustomerPhone(c.phone) || c.phone) === normalizedPhone) || null;
   }
 
   async function saveCustomerRecord(customer: CustomerRecord): Promise<void> {
@@ -272,49 +409,93 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
     writeData('customers.json', list);
 
     if (isServerSupabaseConfigured() && supabaseServer) {
+      const dbRow = {
+        id: customer.id,
+        phone: customer.phone,
+        phone_raw: customer.phoneRaw,
+        display_name: customer.displayName || '',
+        role: 'customer',
+        status: customer.status,
+        token_version: customer.tokenVersion,
+        phone_verified_at: customer.phoneVerifiedAt,
+        last_login_at: customer.lastLoginAt,
+        created_at: customer.createdAt,
+        updated_at: customer.updatedAt
+      };
       try {
-        await supabaseServer.from('customers').upsert({
-          id: customer.id,
-          phone: customer.phone,
-          phone_raw: customer.phoneRaw,
-          display_name: customer.displayName || '',
-          role: 'customer',
-          status: customer.status,
-          token_version: customer.tokenVersion,
-          phone_verified_at: customer.phoneVerifiedAt,
-          last_login_at: customer.lastLoginAt,
-          created_at: customer.createdAt,
-          updated_at: customer.updatedAt
-        }, { onConflict: 'id' });
-      } catch {
-        // Table may not be migrated yet
+        const { error } = await supabaseServer.from('customers').upsert(dbRow, { onConflict: 'id' });
+        if (error) {
+          // If unique conflict on phone under another id, reconcile by updating the existing phone row
+          if (error.code === '23505' || error.message?.toLowerCase().includes('phone')) {
+            const { data: existingByPhone } = await supabaseServer
+              .from('customers')
+              .select('id')
+              .eq('phone', customer.phone)
+              .maybeSingle();
+            if (existingByPhone?.id) {
+              const { error: updateErr } = await supabaseServer
+                .from('customers')
+                .update({
+                  phone_raw: customer.phoneRaw,
+                  display_name: customer.displayName || '',
+                  status: customer.status,
+                  token_version: customer.tokenVersion,
+                  phone_verified_at: customer.phoneVerifiedAt,
+                  last_login_at: customer.lastLoginAt,
+                  updated_at: customer.updatedAt
+                })
+                .eq('id', existingByPhone.id);
+              if (updateErr) {
+                console.warn('[Supabase customers] update existing phone error:', updateErr.message);
+              }
+            }
+          } else {
+            console.warn('[Supabase customers] upsert error:', error.message);
+          }
+        }
+      } catch (err: any) {
+        console.warn('[Supabase customers] upsert exception:', err?.message || err);
       }
     }
   }
 
   async function loadOrdersMerged(): Promise<any[]> {
-    let orders: any[] = [];
+    const localOrders = readData<any[]>('orders.json', []);
+    let sbOrders: any[] = [];
     if (isServerSupabaseConfigured() && supabaseServer) {
       try {
-        const { data, error } = await supabaseServer
+        let { data, error } = await supabaseServer
           .from('orders')
           .select('*, order_items(*)')
           .order('created_at', { ascending: false });
-        if (!error && Array.isArray(data)) {
-          orders = data.map((o: any) => toFrontendOrder(o, o.order_items || []));
+        if (error) {
+          // Fallback query without order_items relation in case order_items FK/table isn't ready
+          const plainRes = await supabaseServer
+            .from('orders')
+            .select('*')
+            .order('created_at', { ascending: false });
+          if (!plainRes.error && Array.isArray(plainRes.data)) {
+            data = plainRes.data;
+            error = null;
+          }
         }
-      } catch {
-        // Fallback
+        if (!error && Array.isArray(data)) {
+          sbOrders = data.map((o: any) => toFrontendOrder(o, o.order_items || []));
+        } else if (error) {
+          console.warn('[Supabase orders] loadOrdersMerged error:', error.message);
+        }
+      } catch (err: any) {
+        console.warn('[Supabase orders] loadOrdersMerged exception:', err?.message || err);
       }
     }
-    if (orders.length === 0) {
-      orders = readData<any[]>('orders.json', []);
-      orders.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    }
-    return orders;
+    return mergeOrdersList(sbOrders, localOrders);
   }
 
   async function loadNotificationsForCustomer(customerId: string): Promise<CustomerNotificationRecord[]> {
+    const localNotifs = readData<CustomerNotificationRecord[]>('customer_notifications.json', []).filter(
+      n => n.customerId === customerId
+    );
+    let sbNotifs: CustomerNotificationRecord[] = [];
     if (isServerSupabaseConfigured() && supabaseServer) {
       try {
         const { data, error } = await supabaseServer
@@ -324,15 +505,20 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
           .order('created_at', { ascending: false })
           .limit(100);
         if (!error && Array.isArray(data)) {
-          return data.map(toFrontendCustomerNotification);
+          sbNotifs = data.map(toFrontendCustomerNotification);
+        } else if (error) {
+          console.warn('[Supabase notifications] load error:', error.message);
         }
       } catch {
         // Fallback
       }
     }
-    const all = readData<CustomerNotificationRecord[]>('customer_notifications.json', []);
-    return all
-      .filter(n => n.customerId === customerId)
+    const byId = new Map<string, CustomerNotificationRecord>();
+    for (const n of sbNotifs) byId.set(n.id, n);
+    for (const n of localNotifs) {
+      if (!byId.has(n.id)) byId.set(n.id, n);
+    }
+    return Array.from(byId.values())
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
       .slice(0, 100);
   }
@@ -362,7 +548,7 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
 
     if (isServerSupabaseConfigured() && supabaseServer) {
       try {
-        await supabaseServer.from('customer_notifications').insert({
+        const { error } = await supabaseServer.from('customer_notifications').insert({
           id: notif.id,
           customer_id: notif.customerId,
           type: notif.type,
@@ -372,6 +558,9 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
           is_read: false,
           created_at: notif.createdAt
         });
+        if (error) {
+          console.warn('[Supabase notifications] insert error:', error.message);
+        }
       } catch {
         // Non-fatal
       }
@@ -388,6 +577,8 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
   }
 
   async function loadAllMessages(): Promise<CustomerMessageRecord[]> {
+    const localMsgs = readData<CustomerMessageRecord[]>('customer_messages.json', []);
+    let sbMsgs: CustomerMessageRecord[] = [];
     if (isServerSupabaseConfigured() && supabaseServer) {
       try {
         const { data, error } = await supabaseServer
@@ -395,17 +586,29 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
           .select('*')
           .order('created_at', { ascending: true });
         if (!error && Array.isArray(data)) {
-          return data.map(toFrontendCustomerMessage);
+          sbMsgs = data.map(toFrontendCustomerMessage);
+        } else if (error) {
+          console.warn('[Supabase messages] loadAll error:', error.message);
         }
       } catch {
         // Fallback
       }
     }
-    const all = readData<CustomerMessageRecord[]>('customer_messages.json', []);
-    return all.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+    const byId = new Map<string, CustomerMessageRecord>();
+    for (const m of sbMsgs) byId.set(m.id, m);
+    for (const m of localMsgs) {
+      if (!byId.has(m.id)) byId.set(m.id, m);
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    );
   }
 
   async function loadMessagesForCustomer(customerId: string): Promise<CustomerMessageRecord[]> {
+    const localMsgs = readData<CustomerMessageRecord[]>('customer_messages.json', []).filter(
+      m => m.customerId === customerId
+    );
+    let sbMsgs: CustomerMessageRecord[] = [];
     if (isServerSupabaseConfigured() && supabaseServer) {
       try {
         const { data, error } = await supabaseServer
@@ -414,16 +617,22 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
           .eq('customer_id', customerId)
           .order('created_at', { ascending: true });
         if (!error && Array.isArray(data)) {
-          return data.map(toFrontendCustomerMessage);
+          sbMsgs = data.map(toFrontendCustomerMessage);
+        } else if (error) {
+          console.warn('[Supabase messages] loadForCustomer error:', error.message);
         }
       } catch {
         // Fallback
       }
     }
-    const all = readData<CustomerMessageRecord[]>('customer_messages.json', []);
-    return all
-      .filter(m => m.customerId === customerId)
-      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+    const byId = new Map<string, CustomerMessageRecord>();
+    for (const m of sbMsgs) byId.set(m.id, m);
+    for (const m of localMsgs) {
+      if (!byId.has(m.id)) byId.set(m.id, m);
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    );
   }
 
   async function appendMessage(input: {
@@ -450,7 +659,7 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
 
     if (isServerSupabaseConfigured() && supabaseServer) {
       try {
-        await supabaseServer.from('customer_messages').insert({
+        const { error } = await supabaseServer.from('customer_messages').insert({
           id: msg.id,
           customer_id: msg.customerId,
           sender_role: msg.senderRole,
@@ -459,6 +668,9 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
           read_by_admin: msg.readByAdmin,
           created_at: msg.createdAt
         });
+        if (error) {
+          console.warn('[Supabase messages] insert error:', error.message);
+        }
       } catch {
         // Non-fatal
       }
@@ -711,12 +923,30 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
   async function linkOrderToCustomerAndNotify(order: any): Promise<void> {
     const normalizedPhone = normalizeCustomerPhone(order.customerPhone) || order.customerPhoneNormalized || '';
     let targetCustomerId: string | null = order.customerId || null;
+    let matchedCustomer: CustomerRecord | null = null;
 
-    if (!targetCustomerId && normalizedPhone) {
-      const matched = await findCustomerByPhone(normalizedPhone);
-      if (matched) {
-        targetCustomerId = matched.id;
+    if (targetCustomerId) {
+      matchedCustomer = await findCustomerById(targetCustomerId);
+    }
+    if (!matchedCustomer && normalizedPhone) {
+      matchedCustomer = await findCustomerByPhone(normalizedPhone);
+      if (matchedCustomer) {
+        targetCustomerId = matchedCustomer.id;
       }
+    }
+
+    if (
+      matchedCustomer &&
+      !matchedCustomer.displayName &&
+      typeof order.customerName === 'string' &&
+      order.customerName.trim().length >= 2 &&
+      order.customerName.trim().toLowerCase() !== 'cliente'
+    ) {
+      await saveCustomerRecord({
+        ...matchedCustomer,
+        displayName: order.customerName.trim().substring(0, 80),
+        updatedAt: new Date().toISOString()
+      });
     }
 
     if (targetCustomerId && targetCustomerId !== order.customerId) {
@@ -730,10 +960,13 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
       }
       if (isServerSupabaseConfigured() && supabaseServer) {
         try {
-          await supabaseServer
+          const { error } = await supabaseServer
             .from('orders')
             .update({ customer_id: targetCustomerId, customer_phone_normalized: normalizedPhone })
             .eq('id', order.id);
+          if (error) {
+            console.warn('[Supabase orders] link customer update note:', error.message);
+          }
         } catch {
           // Non-fatal
         }
@@ -828,6 +1061,12 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
 
   // ----------------- REGISTER ROUTES -----------------
   function registerRoutes(app: Express): void {
+    // Prevent caching of live customer and admin customer/chat endpoints
+    app.use(['/api/customer', '/api/admin/customers', '/api/admin/conversations'], (_req: Request, res: Response, next: NextFunction) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      next();
+    });
+
     // 1. Customer OTP Request (Phone Number Only — Passwordless)
     app.post('/api/customer/auth/request-otp', async (req: Request, res: Response) => {
       const clientIp = getClientIp(req);
@@ -1720,6 +1959,9 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
     registerRoutes,
     resolveCheckoutCustomer,
     linkOrderToCustomerAndNotify,
-    notifyCustomerOnOrderStatusChange
+    notifyCustomerOnOrderStatusChange,
+    loadAllCustomers,
+    loadOrdersMerged,
+    mergeOrdersList
   };
 }
