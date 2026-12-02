@@ -16,14 +16,15 @@ VALUES (
   '393512901397',
   'mamasamafrican@gmail.com',
   '8:00 - 20:30 (Orario Continuato)',
-  '10:00 - 16:00',
+  '10:00 - 20:00',
   30
 )
 ON CONFLICT (id) DO UPDATE SET
   announcement = EXCLUDED.announcement,
   store_name = EXCLUDED.store_name,
   address = EXCLUDED.address,
-  hours_mon_sat = EXCLUDED.hours_mon_sat;
+  hours_mon_sat = EXCLUDED.hours_mon_sat,
+  hours_sun = EXCLUDED.hours_sun;
 
 -- 2. Categories (15 Clean Departments)
 INSERT INTO public.categories (id, name, summary, image, item_count)

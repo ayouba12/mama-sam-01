@@ -45,7 +45,7 @@ const DEFAULT_SETTINGS: StoreSettings = {
   whatsappNumber: '393512901397',
   email: 'mamasamafrican@gmail.com',
   hoursMonSat: '8:00 - 20:30 (Orario Continuato)',
-  hoursSun: '10:00 - 16:00',
+  hoursSun: '10:00 - 20:00',
   pickupEstimatedMinutes: 30
 };
 

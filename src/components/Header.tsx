@@ -222,7 +222,7 @@ export const Header: React.FC<HeaderProps> = ({
 
         <div className="hidden sm:flex items-center gap-3 text-xs">
           <span className="font-medium text-emerald-200">
-            Lun–Sab: {settings.hoursMonSat.split(' ')[0]}–{settings.hoursMonSat.split(' ')[3]} · Dom: {settings.hoursSun.split(' ')[0]}–{settings.hoursSun.split(' ')[3]}
+            Lun–Sab: {settings.hoursMonSat.replace(/\s*\(.*?\)\s*/g, '').replace(/\s*-\s*/g, '–')} · Dom: {settings.hoursSun.replace(/\s*\(.*?\)\s*/g, '').replace(/\s*-\s*/g, '–')}
           </span>
           <span className="text-emerald-400 hidden md:inline">·</span>
           <span className="hidden md:inline text-emerald-200">

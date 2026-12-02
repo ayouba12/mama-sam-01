@@ -75,7 +75,9 @@ export const Hero: React.FC<HeroProps> = ({
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500 pt-3 border-t border-slate-100">
               <span className="font-medium text-slate-700">Preparato in ~30 min</span>
               <span className="text-slate-300">·</span>
-              <span>Lun–Sab 8:00–20:30 | Dom 10:00–16:00</span>
+              <span>
+                Lun–Sab {settings.hoursMonSat.replace(/\s*\(.*?\)\s*/g, '').replace(/\s*-\s*/g, '–')} | Dom {settings.hoursSun.replace(/\s*\(.*?\)\s*/g, '').replace(/\s*-\s*/g, '–')}
+              </span>
               <span className="text-slate-300">·</span>
               <span>Contanti e Carte al ritiro</span>
             </div>

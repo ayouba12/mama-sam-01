@@ -11,7 +11,7 @@ export const FaqSection: React.FC = () => {
     },
     {
       q: 'Dove si trova il negozio e quali sono gli orari di apertura?',
-      a: 'Ci troviamo in Via Ugo Bassi 104 (Isolato 147), 98123 Messina, nelle immediate vicinanze di Viale San Martino e della linea del tram. Siamo aperti dal lunedì al sabato dalle 8:00 alle 20:30 (orario continuato), e la domenica dalle 10:00 alle 16:00.'
+      a: 'Ci troviamo in Via Ugo Bassi 104 (Isolato 147), 98123 Messina, nelle immediate vicinanze di Viale San Martino e della linea del tram. Siamo aperti dal lunedì al sabato dalle 8:00 alle 20:30 (orario continuato), e la domenica dalle 10:00 alle 20:00.'
     },
     {
       q: 'Posso ordinare direttamente tramite WhatsApp?',
