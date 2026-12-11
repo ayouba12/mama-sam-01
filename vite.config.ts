@@ -16,7 +16,8 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         injectRegister: false,
         includeAssets: [
-          'icon.svg',
+          'favicon.ico',
+          'favicon-32x32.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -38,12 +39,14 @@ export default defineConfig(() => {
             {
               src: '/pwa-192x192.png',
               sizes: '192x192',
-              type: 'image/png'
+              type: 'image/png',
+              purpose: 'any'
             },
             {
               src: '/pwa-512x512.png',
               sizes: '512x512',
-              type: 'image/png'
+              type: 'image/png',
+              purpose: 'any'
             },
             {
               src: '/pwa-maskable-512x512.png',

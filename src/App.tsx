@@ -330,6 +330,7 @@ export default function App() {
         onOpenNotifications={() => setIsNotificationsOpen(true)}
         isPushSubscribed={push.isSubscribed}
         canInstallPWA={pwa.canInstall}
+        isIOSPWA={pwa.isIOS}
         onInstallPWA={pwa.promptInstall}
         customer={customerSession.customer}
         customerUnreadCount={customerSession.totalUnreadCount}
@@ -414,6 +415,7 @@ export default function App() {
         onOpenNotifications={() => setIsNotificationsOpen(true)}
         onOpenCustomerPortal={openCustomerPortal}
         canInstallPWA={pwa.canInstall}
+        isIOSPWA={pwa.isIOS}
         onInstallPWA={pwa.promptInstall}
       />
 

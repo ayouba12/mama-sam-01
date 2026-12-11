@@ -51,6 +51,7 @@ import {
 } from '../types';
 import { ImageUploadDropzone } from './ImageUploadDropzone';
 import { OptimizedImage } from './OptimizedImage';
+import { BrandLogo } from './BrandLogo';
 import { resolveImage, resolveProductImage } from '../utils/imageHelper';
 import {
   playNewOrderSound,
@@ -1347,7 +1348,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         {/* Top Header */}
         <div className="px-4 sm:px-6 py-3 bg-[#124b2e] text-white flex items-center justify-between gap-4 shrink-0 border-b border-emerald-950/30">
           <div className="flex items-center gap-2.5 min-w-0">
-            <Lock className="w-4 h-4 text-emerald-300 shrink-0" />
+            <BrandLogo className="w-8 h-8 ring-white/20" />
             <span className="font-bold text-sm sm:text-base tracking-tight whitespace-nowrap truncate">
               Portale Gestione &amp; Staff Mama Sam
             </span>
@@ -1425,8 +1426,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         {!isAuthenticated ? (
           <div className="flex-1 flex items-center justify-center p-6 bg-stone-50">
             <div className="bg-white p-7 sm:p-8 rounded-2xl border border-stone-200 shadow-md max-w-md w-full text-center">
-              <div className="w-12 h-12 bg-emerald-100 text-[#124b2e] rounded-xl flex items-center justify-center mx-auto mb-4">
-                <Lock className="w-6 h-6 text-emerald-800" />
+              <div className="mx-auto mb-4 flex justify-center">
+                <BrandLogo className="w-16 h-16" />
               </div>
               <h3 className="font-bold text-lg text-slate-900 mb-1">
                 {authSetupRequired ? 'Configurazione Password Amministratore' : 'Accesso Amministratore'}

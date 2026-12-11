@@ -8,6 +8,7 @@ interface BeforeInstallPromptEvent extends Event {
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
+  const [isIOS, setIsIOS] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -19,6 +20,10 @@ export function usePWAInstall() {
       window.matchMedia?.('(display-mode: standalone)').matches ||
       (window.navigator as any).standalone === true;
     setIsInstalled(standalone);
+
+    const ua = window.navigator.userAgent.toLowerCase();
+    const isIOSDevice = /iphone|ipad|ipod/.test(ua);
+    setIsIOS(isIOSDevice);
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -59,6 +64,7 @@ export function usePWAInstall() {
 
   return {
     canInstall: Boolean(deferredPrompt) && !isInstalled,
+    isIOS: isIOS && !isInstalled && !deferredPrompt,
     isInstalled,
     isOnline,
     promptInstall

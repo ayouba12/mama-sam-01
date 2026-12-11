@@ -28,6 +28,7 @@ import {
   StoreSettings
 } from '../types';
 import { resolveImage } from '../utils/imageHelper';
+import { BrandLogo } from './BrandLogo';
 
 export type CustomerPortalTab = 'orders' | 'notifications' | 'messages' | 'profile';
 
@@ -359,9 +360,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         {/* Top Bar */}
         <div className="px-4 sm:px-6 py-3.5 bg-[#124b2e] text-white flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-emerald-800/90 flex items-center justify-center shrink-0">
-              <User className="w-4 h-4 text-emerald-200" />
-            </div>
+            <BrandLogo className="w-9 h-9 ring-white/20" />
             <div className="min-w-0">
               <h2 className="font-bold text-sm sm:text-base tracking-tight truncate">
                 {isAuthenticated ? 'Area Personale Cliente' : 'Accedi o Registrati · Mama Sam'}

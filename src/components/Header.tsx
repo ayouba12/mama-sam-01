@@ -11,7 +11,6 @@ import {
   MapPin,
   Clock,
   ChevronRight,
-  Download,
   Tag,
   Sparkles,
   UtensilsCrossed,
@@ -22,6 +21,7 @@ import {
 } from 'lucide-react';
 import { CustomerAccount, StoreSettings } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
+import { BrandLogo } from './BrandLogo';
 
 interface HeaderProps {
   settings: StoreSettings;
@@ -35,6 +35,7 @@ interface HeaderProps {
   onOpenNotifications?: () => void;
   isPushSubscribed?: boolean;
   canInstallPWA?: boolean;
+  isIOSPWA?: boolean;
   onInstallPWA?: () => Promise<boolean>;
   customer?: CustomerAccount | null;
   customerUnreadCount?: number;
@@ -52,6 +53,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenNotifications,
   isPushSubscribed = false,
   canInstallPWA = false,
+  isIOSPWA = false,
   onInstallPWA,
   customer = null,
   customerUnreadCount = 0,
@@ -268,14 +270,17 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-              className="text-left cursor-pointer group select-none min-w-0 shrink focus-visible:outline-2 focus-visible:outline-[#124b2e] rounded-md"
+              className="flex items-center gap-2 sm:gap-3 text-left cursor-pointer group select-none min-w-0 shrink focus-visible:outline-2 focus-visible:outline-[#124b2e] rounded-xl"
               aria-label="Mama Sam Mini Market — Torna in cima"
             >
-              <span className="block font-serif-display font-extrabold text-[22px] sm:text-[28px] tracking-tight text-[#124b2e] leading-none group-hover:text-emerald-900 transition-colors whitespace-nowrap">
-                MAMA SAM
-              </span>
-              <span className="block text-[9px] sm:text-[10px] font-bold tracking-[0.14em] sm:tracking-[0.16em] text-[#1e293b] uppercase mt-0.5 truncate max-w-[160px] sm:max-w-none">
-                Mini Market Africano &amp; Caraibico
+              <BrandLogo className="w-10 h-10 sm:w-12 sm:h-12 group-hover:scale-[1.03] transition-transform" priority />
+              <span className="min-w-0">
+                <span className="block font-serif-display font-extrabold text-[20px] sm:text-[26px] tracking-tight text-[#124b2e] leading-none group-hover:text-emerald-900 transition-colors whitespace-nowrap">
+                  MAMA SAM
+                </span>
+                <span className="block text-[8.5px] sm:text-[10px] font-bold tracking-[0.12em] sm:tracking-[0.16em] text-[#1e293b] uppercase mt-0.5 truncate max-w-[138px] sm:max-w-none">
+                  Mini Market Africano &amp; Caraibico
+                </span>
               </span>
             </button>
 
@@ -337,7 +342,7 @@ export const Header: React.FC<HeaderProps> = ({
             {/* Right Action Controls (Mobile-first 44px touch targets, uncluttered on <sm) */}
             <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
               {onInstallPWA && (
-                <PWAInstallButton canInstall={canInstallPWA} onInstall={onInstallPWA} variant="header" />
+                <PWAInstallButton canInstall={canInstallPWA} isIOS={isIOSPWA} onInstall={onInstallPWA} variant="header" />
               )}
 
               {onOpenNotifications && (
@@ -406,7 +411,7 @@ export const Header: React.FC<HeaderProps> = ({
                 aria-expanded={mobileMenuOpen}
               >
                 {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-                {canInstallPWA && !mobileMenuOpen && (
+                {(canInstallPWA || isIOSPWA) && !mobileMenuOpen && (
                   <span className="sm:hidden absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-600" aria-hidden="true" />
                 )}
               </button>
@@ -499,13 +504,16 @@ export const Header: React.FC<HeaderProps> = ({
 
             {/* Sheet Header */}
             <div className="px-4 py-3 border-b border-stone-200/80 bg-white flex items-center justify-between gap-3 shrink-0">
-              <div>
-                <p className="font-serif-display font-extrabold text-lg text-[#124b2e] leading-tight">
-                  MAMA SAM
-                </p>
-                <p className="text-[11px] font-medium text-slate-500">
-                  Mini Market · Via Ugo Bassi 104, Messina
-                </p>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <BrandLogo className="w-10 h-10" />
+                <div className="min-w-0">
+                  <p className="font-serif-display font-extrabold text-lg text-[#124b2e] leading-tight">
+                    MAMA SAM
+                  </p>
+                  <p className="text-[11px] font-medium text-slate-500 truncate">
+                    Mini Market · Via Ugo Bassi 104, Messina
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
@@ -594,21 +602,14 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 )}
 
-                {canInstallPWA && onInstallPWA && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setMobileMenuOpen(false);
-                      await onInstallPWA();
-                    }}
-                    className="col-span-2 min-h-[48px] px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[#124b2e] flex items-center justify-between gap-2 text-xs font-bold active:scale-[0.98] transition-transform cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Download className="w-4 h-4 shrink-0" />
-                      <span>Installa App Mama Sam sulla Schermata Home</span>
-                    </span>
-                    <ChevronRight className="w-4 h-4 shrink-0" />
-                  </button>
+                {onInstallPWA && (canInstallPWA || isIOSPWA) && (
+                  <PWAInstallButton
+                    canInstall={canInstallPWA}
+                    isIOS={isIOSPWA}
+                    onInstall={onInstallPWA}
+                    variant="drawer"
+                    onAfterPrompt={() => setMobileMenuOpen(false)}
+                  />
                 )}
               </div>
 

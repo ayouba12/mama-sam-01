@@ -2,6 +2,7 @@ import React from 'react';
 import { MapPin, Phone, Mail, ShieldCheck, MessageCircle, Bell, User } from 'lucide-react';
 import { StoreSettings } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
+import { BrandLogo } from './BrandLogo';
 
 interface FooterProps {
   settings: StoreSettings;
@@ -14,6 +15,7 @@ interface FooterProps {
   onOpenNotifications?: () => void;
   onOpenCustomerPortal?: (tab?: 'orders' | 'notifications' | 'messages' | 'profile') => void;
   canInstallPWA?: boolean;
+  isIOSPWA?: boolean;
   onInstallPWA?: () => Promise<boolean>;
 }
 
@@ -28,6 +30,7 @@ export const Footer: React.FC<FooterProps> = ({
   onOpenNotifications,
   onOpenCustomerPortal,
   canInstallPWA = false,
+  isIOSPWA = false,
   onInstallPWA
 }) => {
   return (
@@ -39,13 +42,16 @@ export const Footer: React.FC<FooterProps> = ({
           
           {/* Column 1: Store Bio */}
           <div>
-            <div className="mb-3">
-              <span className="font-serif-display font-extrabold text-xl text-white tracking-tight">
-                MAMA SAM
-              </span>
-              <p className="text-[9.5px] font-bold tracking-[0.16em] text-emerald-400 uppercase mt-0.5">
-                Mini Market Africano &amp; Caraibico
-              </p>
+            <div className="flex items-center gap-3 mb-3.5">
+              <BrandLogo className="w-13 h-13 ring-white/15" />
+              <div>
+                <span className="font-serif-display font-extrabold text-xl text-white tracking-tight leading-none block">
+                  MAMA SAM
+                </span>
+                <p className="text-[9.5px] font-bold tracking-[0.16em] text-emerald-400 uppercase mt-1">
+                  Mini Market Africano &amp; Caraibico
+                </p>
+              </div>
             </div>
             
             <p className="text-slate-400 text-xs leading-relaxed mb-4">
@@ -171,9 +177,9 @@ export const Footer: React.FC<FooterProps> = ({
                   </button>
                 </li>
               )}
-              {onInstallPWA && canInstallPWA && (
+              {onInstallPWA && (canInstallPWA || isIOSPWA) && (
                 <li className="pt-1">
-                  <PWAInstallButton canInstall={canInstallPWA} onInstall={onInstallPWA} variant="footer" />
+                  <PWAInstallButton canInstall={canInstallPWA} isIOS={isIOSPWA} onInstall={onInstallPWA} variant="footer" />
                 </li>
               )}
             </ul>
