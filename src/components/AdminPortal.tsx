@@ -1342,11 +1342,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 w-screen h-screen bg-stone-50 flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 w-screen h-[100dvh] bg-stone-50 flex flex-col overflow-hidden">
       <div className="bg-white w-full h-full flex flex-col overflow-hidden">
         
         {/* Top Header */}
-        <div className="px-4 sm:px-6 py-3 bg-[#124b2e] text-white flex items-center justify-between gap-4 shrink-0 border-b border-emerald-950/30">
+        <div className="px-4 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 sm:py-3 bg-[#124b2e] text-white flex items-center justify-between gap-4 shrink-0 border-b border-emerald-950/30">
           <div className="flex items-center gap-2.5 min-w-0">
             <BrandLogo className="w-8 h-8 ring-white/20" />
             <span className="font-bold text-sm sm:text-base tracking-tight whitespace-nowrap truncate">

@@ -252,11 +252,7 @@ export const Header: React.FC<HeaderProps> = ({
         {topInfoStrip}
       </div>
 
-      <header
-        className={`sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-stone-200/90 shadow-xs transition-transform duration-200 ease-out will-change-transform ${
-          !mobileHeaderVisible && !mobileMenuOpen ? '-translate-y-full lg:translate-y-0' : 'translate-y-0'
-        }`}
-      >
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-stone-200/90 shadow-xs pt-[env(safe-area-inset-top)] lg:pt-0">
         {/* Desktop top utility strips remain part of sticky header on lg+ */}
         <div className="hidden lg:block">
           {topAnnouncementBar}
@@ -418,8 +414,14 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           </div>
 
-          {/* 4. Mobile-First Thumb Search Bar */}
-          <div className="mt-2 sm:mt-3">
+          {/* 4. Mobile-First Thumb Search Bar (collapses smoothly on scroll while keeping brand, profile, cart & hamburger header reachable) */}
+          <div
+            className={`overflow-hidden transition-all duration-200 ease-out lg:mt-3 lg:max-h-20 lg:opacity-100 ${
+              !mobileHeaderVisible && !mobileMenuOpen && !localSearch
+                ? 'max-h-0 mt-0 opacity-0 lg:max-h-20 lg:mt-3 lg:opacity-100'
+                : 'max-h-16 mt-2 opacity-100'
+            }`}
+          >
             <div className="relative">
               <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
               <input

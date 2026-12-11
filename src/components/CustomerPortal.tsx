@@ -18,7 +18,9 @@ import {
   ChevronRight,
   MapPin,
   Sparkles,
-  RefreshCw
+  RefreshCw,
+  Menu,
+  Store
 } from 'lucide-react';
 import {
   CustomerAccount,
@@ -138,6 +140,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   onOpenPushPreferences
 }) => {
   const [activeTab, setActiveTab] = useState<CustomerPortalTab>(initialTab);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Auth Flow State (Passwordless Phone + OTP)
   const [authStep, setAuthStep] = useState<'phone' | 'otp'>('phone');
@@ -171,8 +174,30 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setActiveTab(initialTab);
+      setMobileMenuOpen(false);
     }
   }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (mobileMenuOpen) {
+          setMobileMenuOpen(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen, mobileMenuOpen, onClose]);
 
   useEffect(() => {
     if (customer) {
@@ -349,68 +374,111 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     return true;
   });
 
+  const activeTabMeta: Record<CustomerPortalTab, { title: string; subtitle: string }> = {
+    orders: { title: 'I Miei Ordini', subtitle: 'Cronologia e stato ritiro' },
+    notifications: { title: 'Notifiche', subtitle: 'Aggiornamenti in tempo reale' },
+    messages: { title: 'Messaggi Staff', subtitle: 'Chat privata con il negozio' },
+    profile: { title: 'Il Mio Profilo', subtitle: 'Dati account e sessione' }
+  };
+
+  const selectMobileTab = (tab: CustomerPortalTab) => {
+    setActiveTab(tab);
+    if (tab !== 'orders') setSelectedOrder(null);
+    setMobileMenuOpen(false);
+  };
+
+  const totalPortalUnread = unreadNotificationsCount + unreadMessagesCount;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center sm:p-4 bg-black/60 backdrop-blur-2xs animate-fade-fast"
+      className="fixed inset-0 z-50 flex items-end justify-center pt-[max(0.75rem,env(safe-area-inset-top))] sm:items-center sm:p-4 bg-black/60 backdrop-blur-2xs animate-fade-fast"
       role="dialog"
       aria-modal="true"
       aria-label="Area Cliente Mama Sam"
     >
-      <div className="bg-[#fbfbf9] w-full h-full sm:h-auto sm:max-h-[90vh] sm:max-w-4xl sm:rounded-2xl shadow-2xl border border-stone-200 flex flex-col overflow-hidden animate-slide-up-mobile">
-        {/* Top Bar */}
-        <div className="px-4 sm:px-6 py-3.5 bg-[#124b2e] text-white flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <BrandLogo className="w-9 h-9 ring-white/20" />
-            <div className="min-w-0">
-              <h2 className="font-bold text-sm sm:text-base tracking-tight truncate">
-                {isAuthenticated ? 'Area Personale Cliente' : 'Accedi o Registrati · Mama Sam'}
-              </h2>
-              <p className="text-[11px] text-emerald-200 truncate">
-                {isAuthenticated && customer
-                  ? `${customer.displayName ? `${customer.displayName} · ` : ''}${customer.phone}`
-                  : 'Accesso rapido e sicuro con solo numero di cellulare'}
-              </p>
-            </div>
+      <div className="bg-[#fbfbf9] w-full h-[92dvh] max-h-[92dvh] sm:h-auto sm:max-h-[90vh] sm:max-w-4xl rounded-t-3xl sm:rounded-2xl shadow-2xl border-t sm:border border-stone-200 flex flex-col overflow-hidden animate-slide-up-mobile">
+        {/* Always-Reachable Top Bar */}
+        <div className="bg-[#124b2e] text-white shrink-0">
+          {/* Mobile sheet drag pill */}
+          <div className="sm:hidden pt-2 flex justify-center">
+            <span className="w-10 h-1 rounded-full bg-emerald-200/40" aria-hidden="true" />
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {isAuthenticated && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onRefreshData()}
-                  disabled={loadingData}
-                  className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-emerald-100 transition-colors cursor-pointer"
-                  title="Aggiorna dati"
-                  aria-label="Aggiorna dati"
-                >
-                  <RefreshCw className={`w-4 h-4 ${loadingData ? 'animate-spin' : ''}`} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onLogout()}
-                  className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer transition-colors"
-                  title="Esci dal tuo account"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Esci</span>
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
-              aria-label="Chiudi Area Cliente"
-            >
-              <X className="w-4 h-4" />
-            </button>
+          <div className="px-4 sm:px-6 pt-2.5 pb-3 sm:py-3.5 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <BrandLogo className="w-9 h-9 ring-white/20 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="font-bold text-sm sm:text-base tracking-tight truncate">
+                  {isAuthenticated
+                    ? (
+                      <>
+                        <span className="sm:hidden">{activeTabMeta[activeTab].title}</span>
+                        <span className="hidden sm:inline">Area Personale Cliente</span>
+                      </>
+                    )
+                    : 'Accedi o Registrati · Mama Sam'}
+                </h2>
+                <p className="text-[11px] text-emerald-200 truncate">
+                  {isAuthenticated && customer
+                    ? `${customer.displayName ? `${customer.displayName} · ` : ''}${customer.phone}`
+                    : 'Accesso rapido e sicuro con solo numero di cellulare'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {isAuthenticated && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onRefreshData()}
+                    disabled={loadingData}
+                    className="min-w-[40px] h-10 sm:min-w-0 sm:h-auto p-2 rounded-xl sm:rounded-lg bg-white/10 hover:bg-white/20 text-emerald-100 inline-flex items-center justify-center transition-colors cursor-pointer"
+                    title="Aggiorna dati"
+                    aria-label="Aggiorna dati"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${loadingData ? 'animate-spin' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onLogout()}
+                    className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white items-center gap-1.5 cursor-pointer transition-colors"
+                    title="Esci dal tuo account"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Esci</span>
+                  </button>
+                  {/* Mobile Hamburger Menu Button matching website header */}
+                  <button
+                    type="button"
+                    onClick={() => setMobileMenuOpen(prev => !prev)}
+                    className="sm:hidden relative min-w-[44px] h-10 rounded-xl bg-white/15 hover:bg-white/25 active:scale-[0.96] text-white inline-flex items-center justify-center transition-all cursor-pointer"
+                    aria-label={mobileMenuOpen ? 'Chiudi menu area cliente' : 'Apri menu area cliente'}
+                    aria-expanded={mobileMenuOpen}
+                  >
+                    {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+                    {totalPortalUnread > 0 && !mobileMenuOpen && (
+                      <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-400 ring-2 ring-[#124b2e]" aria-hidden="true" />
+                    )}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-w-[44px] h-10 sm:min-w-0 sm:h-auto p-2 rounded-xl sm:rounded-lg bg-white/10 hover:bg-white/20 active:scale-[0.96] text-white inline-flex items-center justify-center transition-colors cursor-pointer"
+                aria-label="Chiudi Area Cliente"
+                title="Torna al negozio"
+              >
+                <X className="w-5 h-5 sm:w-4 sm:h-4" />
+              </button>
+            </div>
           </div>
         </div>
 
         {/* Unauthenticated: Passwordless Phone + OTP Flow */}
         {!isAuthenticated ? (
-          <div className="flex-1 overflow-y-auto p-5 sm:p-8 flex items-center justify-center">
+          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-8 pb-[max(1.5rem,env(safe-area-inset-bottom))] flex items-start sm:items-center justify-center">
             <div className="w-full max-w-md bg-white rounded-2xl border border-stone-200 shadow-sm p-6 sm:p-7 space-y-5">
               <div className="text-center space-y-1.5">
                 <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 text-[#124b2e] flex items-center justify-center mx-auto mb-2">
@@ -481,7 +549,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       value={phoneInput}
                       onChange={e => setPhoneInput(e.target.value)}
                       className="w-full px-3.5 py-2.5 text-base sm:text-sm border border-stone-300 rounded-xl focus:border-[#124b2e] outline-hidden bg-white text-slate-900"
-                      autoFocus
                     />
                     <p className="text-[11px] text-slate-500 mt-1.5">
                       Usa lo stesso numero usato per i tuoi ordini per vedere subito la tua cronologia.
@@ -512,7 +579,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       value={otpInput}
                       onChange={e => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       className="w-full px-3.5 py-3 text-center font-mono text-xl font-extrabold tracking-[0.35em] border border-stone-300 rounded-xl focus:border-[#124b2e] outline-hidden bg-white text-slate-900 tabular-nums"
-                      autoFocus
                     />
                   </div>
 
@@ -559,16 +625,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           </div>
         ) : (
           /* Authenticated Customer Dashboard */
-          <div className="flex-1 flex flex-col overflow-hidden">
-            {/* Navigation Tabs Bar */}
-            <div className="bg-white border-b border-stone-200 px-3 sm:px-6 flex items-center gap-1 sm:gap-2 overflow-x-auto shrink-0">
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative">
+            {/* Desktop & Tablet Navigation Tabs Bar */}
+            <div className="hidden sm:flex bg-white border-b border-stone-200 px-6 items-center gap-2 overflow-x-auto shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   setActiveTab('orders');
                   setSelectedOrder(null);
                 }}
-                className={`px-3.5 py-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                className={`px-3.5 py-3 text-sm font-semibold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   activeTab === 'orders'
                     ? 'border-[#124b2e] text-[#124b2e]'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -581,7 +647,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('notifications')}
-                className={`px-3.5 py-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                className={`px-3.5 py-3 text-sm font-semibold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   activeTab === 'notifications'
                     ? 'border-[#124b2e] text-[#124b2e]'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -599,7 +665,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('messages')}
-                className={`px-3.5 py-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                className={`px-3.5 py-3 text-sm font-semibold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   activeTab === 'messages'
                     ? 'border-[#124b2e] text-[#124b2e]'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -617,7 +683,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('profile')}
-                className={`px-3.5 py-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                className={`px-3.5 py-3 text-sm font-semibold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   activeTab === 'profile'
                     ? 'border-[#124b2e] text-[#124b2e]'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -629,7 +695,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             </div>
 
             {/* Body Content */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4">
               {welcomeBanner && (
                 <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
@@ -971,7 +1037,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
               {/* TAB 3: PRIVATE CUSTOMER <-> ADMIN CHAT */}
               {activeTab === 'messages' && (
-                <div className="bg-white rounded-2xl border border-stone-200 flex flex-col h-[58vh] sm:h-[56vh] overflow-hidden">
+                <div className="bg-white rounded-2xl border border-stone-200 flex flex-col h-full min-h-[340px] sm:h-[56vh] overflow-hidden">
                   <div className="px-4 py-3 bg-stone-50 border-b border-stone-200 flex items-center justify-between gap-2 shrink-0">
                     <div>
                       <h3 className="font-bold text-sm text-slate-900">
@@ -1157,6 +1223,280 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Mobile Bottom Navigation Bar (Thumb-Friendly, Matches Website Touch UI) */}
+            <nav
+              className="sm:hidden bg-white border-t border-stone-200 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-4 gap-1 shrink-0"
+              aria-label="Navigazione Area Cliente"
+            >
+              <button
+                type="button"
+                onClick={() => selectMobileTab('orders')}
+                className={`relative py-2 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  activeTab === 'orders'
+                    ? 'bg-emerald-50 text-[#124b2e]'
+                    : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <ShoppingBag className="w-4 h-4 shrink-0" />
+                <span>Ordini</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => selectMobileTab('notifications')}
+                className={`relative py-2 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  activeTab === 'notifications'
+                    ? 'bg-emerald-50 text-[#124b2e]'
+                    : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <Bell className="w-4 h-4 shrink-0" />
+                <span>Avvisi</span>
+                {unreadNotificationsCount > 0 && (
+                  <span className="absolute top-1 right-3 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold flex items-center justify-center tabular-nums">
+                    {unreadNotificationsCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => selectMobileTab('messages')}
+                className={`relative py-2 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  activeTab === 'messages'
+                    ? 'bg-emerald-50 text-[#124b2e]'
+                    : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>Chat</span>
+                {unreadMessagesCount > 0 && (
+                  <span className="absolute top-1 right-3 min-w-[16px] h-4 px-1 rounded-full bg-[#124b2e] text-white text-[9px] font-extrabold flex items-center justify-center tabular-nums">
+                    {unreadMessagesCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => selectMobileTab('profile')}
+                className={`relative py-2 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  activeTab === 'profile'
+                    ? 'bg-emerald-50 text-[#124b2e]'
+                    : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <User className="w-4 h-4 shrink-0" />
+                <span>Profilo</span>
+              </button>
+            </nav>
+
+            {/* Mobile Hamburger Slide-Up Sheet (Mirrors Main Website Hamburger Menu Design) */}
+            {mobileMenuOpen && (
+              <div
+                className="fixed inset-0 z-[60] sm:hidden flex flex-col justify-end"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Menu Area Cliente Mama Sam"
+              >
+                <div
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="fixed inset-0 bg-stone-950/55 backdrop-blur-xs transition-opacity"
+                  aria-hidden="true"
+                />
+
+                <div className="relative z-10 w-full bg-[#fbfbf9] rounded-t-3xl shadow-2xl border-t border-stone-200 max-h-[85dvh] flex flex-col animate-slide-up-mobile overflow-hidden">
+                  {/* Drag affordance */}
+                  <div className="pt-2.5 pb-1 flex justify-center shrink-0">
+                    <span className="w-10 h-1 rounded-full bg-stone-300" aria-hidden="true" />
+                  </div>
+
+                  {/* Sheet Header */}
+                  <div className="px-4 py-3 border-b border-stone-200/80 bg-white flex items-center justify-between gap-3 shrink-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <BrandLogo className="w-10 h-10" />
+                      <div className="min-w-0">
+                        <p className="font-serif-display font-extrabold text-base text-[#124b2e] leading-tight truncate">
+                          {customer?.displayName || 'Area Cliente'}
+                        </p>
+                        <p className="text-[11px] font-medium text-slate-500 tabular-nums truncate">
+                          {customer?.phone}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-stone-100 hover:bg-stone-200 active:scale-[0.96] text-slate-700 cursor-pointer"
+                      aria-label="Chiudi menu area cliente"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+
+                  {/* Scrollable Sheet Content */}
+                  <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4">
+                    {/* Verified Status Summary Card */}
+                    <div className="p-3.5 rounded-2xl bg-[#124b2e] text-white flex items-center justify-between gap-3 shadow-xs">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-emerald-800/80 flex items-center justify-center shrink-0">
+                          <ShieldCheck className="w-5 h-5 text-emerald-200" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold truncate">Account Cliente Verificato</p>
+                          <p className="text-[11px] text-emerald-200 truncate">
+                            {orders.length} {orders.length === 1 ? 'ordine collegato' : 'ordini collegati'}
+                          </p>
+                        </div>
+                      </div>
+                      {sseConnected && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-800 text-emerald-100 text-[10px] font-bold shrink-0">
+                          Live
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Portal Sections Grid */}
+                    <div>
+                      <p className="text-xs font-semibold text-slate-500 px-1 mb-2">
+                        Sezioni Area Cliente
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => selectMobileTab('orders')}
+                          className={`min-h-[54px] px-3 py-2.5 rounded-xl border font-semibold text-xs flex items-center justify-between gap-2 text-left active:scale-[0.97] transition-transform cursor-pointer ${
+                            activeTab === 'orders'
+                              ? 'bg-emerald-50 border-emerald-300 text-[#124b2e]'
+                              : 'bg-white border-stone-200/90 text-slate-800'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <ShoppingBag className="w-4 h-4 text-[#124b2e] shrink-0" />
+                            <span className="truncate">I Miei Ordini</span>
+                          </span>
+                          <span className="text-[11px] font-bold text-slate-500 tabular-nums shrink-0">
+                            {orders.length}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => selectMobileTab('notifications')}
+                          className={`min-h-[54px] px-3 py-2.5 rounded-xl border font-semibold text-xs flex items-center justify-between gap-2 text-left active:scale-[0.97] transition-transform cursor-pointer ${
+                            activeTab === 'notifications'
+                              ? 'bg-emerald-50 border-emerald-300 text-[#124b2e]'
+                              : 'bg-white border-stone-200/90 text-slate-800'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <Bell className="w-4 h-4 text-[#124b2e] shrink-0" />
+                            <span className="truncate">Notifiche</span>
+                          </span>
+                          {unreadNotificationsCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold tabular-nums shrink-0">
+                              {unreadNotificationsCount}
+                            </span>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => selectMobileTab('messages')}
+                          className={`min-h-[54px] px-3 py-2.5 rounded-xl border font-semibold text-xs flex items-center justify-between gap-2 text-left active:scale-[0.97] transition-transform cursor-pointer ${
+                            activeTab === 'messages'
+                              ? 'bg-emerald-50 border-emerald-300 text-[#124b2e]'
+                              : 'bg-white border-stone-200/90 text-slate-800'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <MessageCircle className="w-4 h-4 text-[#124b2e] shrink-0" />
+                            <span className="truncate">Messaggi</span>
+                          </span>
+                          {unreadMessagesCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-[#124b2e] text-white text-[10px] font-extrabold tabular-nums shrink-0">
+                              {unreadMessagesCount}
+                            </span>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => selectMobileTab('profile')}
+                          className={`min-h-[54px] px-3 py-2.5 rounded-xl border font-semibold text-xs flex items-center gap-2 text-left active:scale-[0.97] transition-transform cursor-pointer ${
+                            activeTab === 'profile'
+                              ? 'bg-emerald-50 border-emerald-300 text-[#124b2e]'
+                              : 'bg-white border-stone-200/90 text-slate-800'
+                          }`}
+                        >
+                          <User className="w-4 h-4 text-[#124b2e] shrink-0" />
+                          <span className="truncate">Il Mio Profilo</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Quick Actions */}
+                    <div>
+                      <p className="text-xs font-semibold text-slate-500 px-1 mb-2">
+                        Azioni Rapide
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            onRefreshData();
+                          }}
+                          className="min-h-[50px] px-3 py-2.5 rounded-xl bg-white border border-stone-200 text-slate-700 font-semibold text-xs flex items-center gap-2 text-left active:scale-[0.97] transition-transform cursor-pointer"
+                        >
+                          <RefreshCw className={`w-4 h-4 text-[#124b2e] shrink-0 ${loadingData ? 'animate-spin' : ''}`} />
+                          <span>Aggiorna Dati</span>
+                        </button>
+
+                        {onOpenPushPreferences && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMobileMenuOpen(false);
+                              onOpenPushPreferences();
+                            }}
+                            className="min-h-[50px] px-3 py-2.5 rounded-xl bg-white border border-stone-200 text-slate-700 font-semibold text-xs flex items-center gap-2 text-left active:scale-[0.97] transition-transform cursor-pointer"
+                          >
+                            <Bell className="w-4 h-4 text-[#124b2e] shrink-0" />
+                            <span>Avvisi Push</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            onClose();
+                          }}
+                          className="min-h-[50px] px-3 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[#124b2e] font-semibold text-xs flex items-center gap-2 text-left active:scale-[0.97] transition-transform cursor-pointer"
+                        >
+                          <Store className="w-4 h-4 shrink-0" />
+                          <span>Torna al Negozio</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            onLogout();
+                          }}
+                          className="min-h-[50px] px-3 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold text-xs flex items-center gap-2 text-left active:scale-[0.97] transition-transform cursor-pointer"
+                        >
+                          <LogOut className="w-4 h-4 shrink-0" />
+                          <span>Esci Account</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
