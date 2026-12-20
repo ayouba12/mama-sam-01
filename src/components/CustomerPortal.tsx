@@ -142,18 +142,11 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [activeTab, setActiveTab] = useState<CustomerPortalTab>(initialTab);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Auth Flow State (Passwordless Phone + OTP)
-  const [authStep, setAuthStep] = useState<'phone' | 'otp'>('phone');
+  // Auth Flow State (Instant Phone Number Access — No OTP Wait)
   const [phoneInput, setPhoneInput] = useState('');
-  const [normalizedPhoneLabel, setNormalizedPhoneLabel] = useState('');
-  const [otpInput, setOtpInput] = useState('');
-  const [challengeToken, setChallengeToken] = useState('');
-  const [otpSubmitting, setOtpSubmitting] = useState(false);
+  const [nameInput, setNameInput] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState('');
-  const [authInfo, setAuthInfo] = useState('');
-  const [previewOtpCode, setPreviewOtpCode] = useState<string | null>(null);
-  const [isExistingCustomerHint, setIsExistingCustomerHint] = useState(false);
-  const [resendCooldown, setResendCooldown] = useState(0);
   const [welcomeBanner, setWelcomeBanner] = useState<string | null>(null);
 
   // Orders & Detail State
@@ -227,97 +220,54 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     }
   }, [messages.length, isOpen, activeTab]);
 
-  // Resend timer countdown
-  useEffect(() => {
-    if (resendCooldown <= 0) return;
-    const id = window.setInterval(() => {
-      setResendCooldown(prev => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [resendCooldown]);
-
   if (!isOpen) return null;
 
-  const handleRequestOtp = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setAuthError('');
-    setAuthInfo('');
-    setPreviewOtpCode(null);
-
-    const targetPhone = (authStep === 'otp' && normalizedPhoneLabel ? normalizedPhoneLabel : phoneInput).trim();
-    if (!targetPhone) {
-      setAuthError('Inserisci il tuo numero di telefono per continuare.');
-      return;
-    }
-
-    setOtpSubmitting(true);
-    try {
-      const res = await fetch('/api/customer/auth/request-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ phone: targetPhone })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data?.error || 'Impossibile inviare il codice di verifica.');
-      }
-
-      setNormalizedPhoneLabel(data.phone || targetPhone);
-      setIsExistingCustomerHint(Boolean(data.isExistingAccount));
-      setChallengeToken(typeof data.challengeToken === 'string' ? data.challengeToken : '');
-      setAuthStep('otp');
-      setOtpInput('');
-      setResendCooldown(25);
-      if (data.deliveryMode === 'preview' && data.previewCode) {
-        setPreviewOtpCode(String(data.previewCode));
-        setAuthInfo(`Codice OTP generato per ${data.phone || targetPhone}.`);
-      } else {
-        setAuthInfo(`Abbiamo inviato un codice SMS a 6 cifre al numero ${data.phone || targetPhone}.`);
-      }
-    } catch (err: any) {
-      setAuthError(err?.message || 'Errore di rete durante la richiesta del codice.');
-    } finally {
-      setOtpSubmitting(false);
-    }
-  };
-
-  const handleVerifyOtp = async (e: React.FormEvent) => {
+  const handlePhoneLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    const targetPhone = normalizedPhoneLabel || phoneInput.trim();
-    const cleanCode = otpInput.replace(/\D/g, '');
-    if (cleanCode.length !== 6) {
-      setAuthError('Inserisci tutte le 6 cifre del codice OTP.');
+
+    const targetPhone = phoneInput.trim();
+    const digitsCount = targetPhone.replace(/\D/g, '').length;
+    if (!targetPhone || digitsCount < 7) {
+      setAuthError('Inserisci un numero di telefono valido (es. +39 351 000 0000 oppure 351 000 0000).');
       return;
     }
 
-    setOtpSubmitting(true);
+    setAuthSubmitting(true);
     try {
-      const res = await fetch('/api/customer/auth/verify-otp', {
+      const res = await fetch('/api/customer/auth/phone-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ phone: targetPhone, code: cleanCode, challengeToken })
+        body: JSON.stringify({
+          phone: targetPhone,
+          displayName: nameInput.trim() || undefined
+        })
       });
-      const data = await res.json().catch(() => ({}));
+      const text = await res.text();
+      let data: any = {};
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          data = {};
+        }
+      }
       if (!res.ok || !data?.token || !data?.customer) {
-        throw new Error(data?.error || 'Codice OTP non valido o scaduto.');
+        throw new Error(data?.error || 'Impossibile accedere con questo numero di telefono.');
       }
 
       await onAuthenticated(data.token, data.customer);
-      setAuthStep('phone');
-      setOtpInput('');
-      setChallengeToken('');
-      setPreviewOtpCode(null);
-      setAuthInfo('');
+      setNameInput('');
+      setAuthError('');
       if (data.isNewAccount) {
-        setWelcomeBanner('Account attivato con successo! Benvenuto su Mama Sam Mini Market.');
+        setWelcomeBanner('Account creato con successo! Benvenuto su Mama Sam Mini Market.');
       } else {
         setWelcomeBanner(null);
       }
     } catch (err: any) {
-      setAuthError(err?.message || 'Verifica OTP non riuscita.');
+      setAuthError(err?.message || 'Errore di rete durante l’accesso. Riprova.');
     } finally {
-      setOtpSubmitting(false);
+      setAuthSubmitting(false);
     }
   };
 
@@ -476,7 +426,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           </div>
         </div>
 
-        {/* Unauthenticated: Passwordless Phone + OTP Flow */}
+        {/* Unauthenticated: Instant Phone-Number Access */}
         {!isAuthenticated ? (
           <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-8 pb-[max(1.5rem,env(safe-area-inset-bottom))] flex items-start sm:items-center justify-center">
             <div className="w-full max-w-md bg-white rounded-2xl border border-stone-200 shadow-sm p-6 sm:p-7 space-y-5">
@@ -485,14 +435,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   <Phone className="w-6 h-6" />
                 </div>
                 <h3 className="font-bold text-lg text-slate-900">
-                  {authStep === 'phone' ? 'Accedi con il tuo Numero' : 'Verifica Codice OTP'}
+                  Accedi o Crea Account
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {authStep === 'phone'
-                    ? 'Nessuna password o email richiesta. Inserisci il tuo numero di telefono: se sei un nuovo cliente, l’account si attiverà subito dopo la verifica.'
-                    : isExistingCustomerHint
-                      ? `Inserisci il codice a 6 cifre inviato al numero ${normalizedPhoneLabel} per accedere.`
-                      : `Inserisci il codice a 6 cifre inviato a ${normalizedPhoneLabel} per attivare il tuo account.`}
+                  Inserisci solo il tuo numero di cellulare per entrare subito, senza codici di attesa, password o email.
                 </p>
               </div>
 
@@ -510,116 +456,56 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 </div>
               )}
 
-              {authInfo && (
-                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex items-start gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-[#124b2e] shrink-0 mt-0.5" />
-                  <span>{authInfo}</span>
+              <form onSubmit={handlePhoneLogin} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Numero di Cellulare *
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    autoComplete="tel"
+                    maxLength={30}
+                    placeholder="es. +39 351 000 0000"
+                    value={phoneInput}
+                    onChange={e => {
+                      setPhoneInput(e.target.value);
+                      if (authError) setAuthError('');
+                    }}
+                    className="w-full px-3.5 py-2.5 text-base sm:text-sm border border-stone-300 rounded-xl focus:border-[#124b2e] outline-hidden bg-white text-slate-900"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1.5">
+                    Usa lo stesso numero usato per i tuoi ordini per vedere subito la tua cronologia.
+                  </p>
                 </div>
-              )}
 
-              {previewOtpCode && (
-                <div className="p-3.5 rounded-xl bg-stone-50 border border-stone-300 text-xs space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-700">Codice di verifica immediato:</span>
-                    <span className="font-mono text-base font-extrabold tracking-widest text-[#124b2e] tabular-nums">
-                      {previewOtpCode}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setOtpInput(previewOtpCode)}
-                    className="w-full py-1.5 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-[#124b2e] font-bold text-xs cursor-pointer transition-colors"
-                  >
-                    Compila automaticamente il codice
-                  </button>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Nome e Cognome <span className="font-normal text-slate-400">(facoltativo)</span>
+                  </label>
+                  <input
+                    type="text"
+                    autoComplete="name"
+                    maxLength={80}
+                    placeholder="es. Mario Rossi"
+                    value={nameInput}
+                    onChange={e => setNameInput(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-base sm:text-sm border border-stone-300 rounded-xl focus:border-[#124b2e] outline-hidden bg-white text-slate-900"
+                  />
                 </div>
-              )}
 
-              {authStep === 'phone' ? (
-                <form onSubmit={handleRequestOtp} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                      Numero di Cellulare *
-                    </label>
-                    <input
-                      type="tel"
-                      required
-                      autoComplete="tel"
-                      placeholder="es. +39 351 000 0000"
-                      value={phoneInput}
-                      onChange={e => setPhoneInput(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-base sm:text-sm border border-stone-300 rounded-xl focus:border-[#124b2e] outline-hidden bg-white text-slate-900"
-                    />
-                    <p className="text-[11px] text-slate-500 mt-1.5">
-                      Usa lo stesso numero usato per i tuoi ordini per vedere subito la tua cronologia.
-                    </p>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={otpSubmitting}
-                    className="w-full py-3 bg-[#124b2e] hover:bg-[#0e3b24] disabled:opacity-60 text-white rounded-xl font-bold text-xs sm:text-sm shadow-xs transition-colors cursor-pointer"
-                  >
-                    {otpSubmitting ? 'Invio codice in corso...' : 'Invia Codice di Verifica (OTP)'}
-                  </button>
-                </form>
-              ) : (
-                <form onSubmit={handleVerifyOtp} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                      Codice OTP a 6 cifre *
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      maxLength={6}
-                      required
-                      placeholder="000000"
-                      value={otpInput}
-                      onChange={e => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      className="w-full px-3.5 py-3 text-center font-mono text-xl font-extrabold tracking-[0.35em] border border-stone-300 rounded-xl focus:border-[#124b2e] outline-hidden bg-white text-slate-900 tabular-nums"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={otpSubmitting}
-                    className="w-full py-3 bg-[#124b2e] hover:bg-[#0e3b24] disabled:opacity-60 text-white rounded-xl font-bold text-xs sm:text-sm shadow-xs transition-colors cursor-pointer"
-                  >
-                    {otpSubmitting ? 'Verifica in corso...' : 'Verifica e Accedi'}
-                  </button>
-
-                  <div className="flex items-center justify-between gap-2 pt-1 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthStep('phone');
-                        setOtpInput('');
-                        setPreviewOtpCode(null);
-                        setAuthError('');
-                        setAuthInfo('');
-                      }}
-                      className="text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
-                    >
-                      ← Cambia numero
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={resendCooldown > 0 || otpSubmitting}
-                      onClick={() => handleRequestOtp()}
-                      className="text-[#124b2e] hover:underline font-bold disabled:text-slate-400 disabled:no-underline cursor-pointer"
-                    >
-                      {resendCooldown > 0 ? `Rinvia tra ${resendCooldown}s` : 'Invia nuovo codice'}
-                    </button>
-                  </div>
-                </form>
-              )}
+                <button
+                  type="submit"
+                  disabled={authSubmitting}
+                  className="w-full py-3 bg-[#124b2e] hover:bg-[#0e3b24] disabled:opacity-60 text-white rounded-xl font-bold text-xs sm:text-sm shadow-xs transition-colors cursor-pointer"
+                >
+                  {authSubmitting ? 'Accesso in corso...' : 'Continua con il Numero'}
+                </button>
+              </form>
 
               <div className="pt-3 border-t border-stone-100 flex items-center justify-center gap-2 text-[11px] text-slate-500">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#124b2e]" />
-                <span>Accesso privato cifrato · Solo il tuo numero</span>
+                <span>Account immediato · Nessuna password richiesta</span>
               </div>
             </div>
           </div>

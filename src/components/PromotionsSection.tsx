@@ -18,6 +18,12 @@ import {
   formatDateToItalian 
 } from '../utils/promotionsHelper';
 import { getContainsList } from '../utils/allergenHelper';
+import {
+  getCleanOrigin,
+  getCleanPackageSize,
+  getCleanObservedPrice,
+  getCleanProductName
+} from '../utils/productDisplayHelper';
 import { OptimizedImage } from './OptimizedImage';
 
 interface PromotionsSectionProps {
@@ -53,6 +59,10 @@ const PromoProductCard: React.FC<ProductCardProps> = React.memo(({
   const discountPercent = calculateDiscountPercentage(product.originalPrice ?? undefined, product.price ?? undefined);
   const contains = useMemo(() => getContainsList(product.dietaryInfo), [product.dietaryInfo]);
   const imgSrc = useMemo(() => resolveProductImage(product), [product]);
+  const displayName = useMemo(() => getCleanProductName(product.name), [product.name]);
+  const cleanOrigin = useMemo(() => getCleanOrigin(product.origin), [product.origin]);
+  const cleanSize = useMemo(() => getCleanPackageSize(product.packageSize), [product.packageSize]);
+  const cleanObservedPrice = useMemo(() => getCleanObservedPrice(product.observedPrice), [product.observedPrice]);
 
   return (
     <div className="group bg-white rounded-2xl border border-stone-200/90 hover:border-emerald-600/40 shadow-2xs hover:shadow-md transition-all duration-300 flex flex-col justify-between overflow-hidden">
@@ -64,7 +74,7 @@ const PromoProductCard: React.FC<ProductCardProps> = React.memo(({
       >
         <OptimizedImage
           src={imgSrc}
-          alt={product.name}
+          alt={displayName}
           width={400}
           height={400}
           widths={[160, 400, 640]}
@@ -108,22 +118,24 @@ const PromoProductCard: React.FC<ProductCardProps> = React.memo(({
       {/* Product Content */}
       <div className="p-3.5 sm:p-4 flex-1 flex flex-col justify-between">
         <div>
-          <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
-            <span className="truncate max-w-[120px] font-medium text-emerald-800">{product.category}</span>
-            <span className="truncate">{product.origin}</span>
+          <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1 gap-1.5">
+            <span className="truncate font-medium text-emerald-800">{product.category}</span>
+            {cleanOrigin && <span className="truncate shrink-0 max-w-[45%]">{cleanOrigin}</span>}
           </div>
 
           <h3 
             onClick={() => onOpenProductDetail(product)}
             className="font-bold text-sm sm:text-[14.5px] text-slate-900 group-hover:text-[#124b2e] transition-colors leading-snug cursor-pointer line-clamp-2 min-h-[40px]"
-            title={product.name}
+            title={displayName}
           >
-            {product.name}
+            {displayName}
           </h3>
 
-          <p className="text-[11.5px] text-slate-500 mt-1 mb-2">
-            {product.packageSize}
-          </p>
+          {cleanSize && (
+            <p className="text-[11.5px] text-slate-500 mt-1 mb-2 truncate">
+              {cleanSize}
+            </p>
+          )}
 
           {/* Discreet Allergen Tag only if declared present */}
           {contains.length > 0 && (
@@ -145,8 +157,8 @@ const PromoProductCard: React.FC<ProductCardProps> = React.memo(({
                   €{product.price.toFixed(2)}
                 </span>
               ) : (
-                <span className="font-bold text-xs text-amber-900 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                  {product.observedPrice ? `Rilevato: ${product.observedPrice}` : 'Prezzo al banco'}
+                <span className="font-bold text-xs text-emerald-900 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                  {cleanObservedPrice || 'Prezzo in negozio'}
                 </span>
               )}
               {product.originalPrice && product.price != null && product.originalPrice > product.price && (

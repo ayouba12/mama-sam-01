@@ -4,48 +4,16 @@ function escapeXml(str: string): string {
   return str.replace(/[<>&"']/g, '');
 }
 
-function wrapTitle(text: string, maxCharsPerLine = 26): [string, string] {
-  const clean = text.trim();
-  if (clean.length <= maxCharsPerLine) return [clean, ''];
-  const words = clean.split(/\s+/);
-  let line1 = '';
-  let line2 = '';
-  for (const word of words) {
-    if ((line1 + ' ' + word).trim().length <= maxCharsPerLine && !line2) {
-      line1 = (line1 + ' ' + word).trim();
-    } else {
-      line2 = (line2 + ' ' + word).trim();
-    }
-  }
-  if (!line1) {
-    line1 = clean.slice(0, maxCharsPerLine);
-    line2 = clean.slice(maxCharsPerLine);
-  }
-  if (line2.length > maxCharsPerLine) {
-    line2 = line2.slice(0, maxCharsPerLine - 1).trimEnd() + '…';
-  }
-  return [line1, line2];
-}
-
 export function createNeutralPlaceholderSvg(
   categoryName: string,
   productName: string = '',
-  brand: string = '',
+  _brand: string = '',
   itemNumber?: number,
-  packageSize?: string
+  _packageSize?: string
 ): string {
-  const safeBrand = (brand && brand !== 'Non identificata' && brand !== 'Non leggibile' ? brand : '').trim();
-  const safeCategory = escapeXml((categoryName || 'Mama Sam').trim().substring(0, 30));
-  const [rawLine1, rawLine2] = wrapTitle(productName || 'Articolo Mama Sam', 26);
-  const line1 = escapeXml(rawLine1);
-  const line2 = escapeXml(rawLine2);
-  const safeBrandXml = escapeXml(safeBrand.substring(0, 26));
-  const safeSize = packageSize && !packageSize.toLowerCase().includes('da verificare')
-    ? escapeXml(packageSize.substring(0, 26))
-    : '';
-  const itemBadge = itemNumber != null ? `#${String(itemNumber).padStart(2, '0')}` : '';
+  const safeCategory = escapeXml((categoryName || 'Mama Sam').trim().substring(0, 28));
 
-  // Subtle deterministic accent per product so each placeholder feels distinct while cohesive
+  // Subtle deterministic accent per product so each placeholder feels cohesive
   const seedStr = `${itemNumber ?? ''}-${productName}-${categoryName}`;
   let hash = 0;
   for (let i = 0; i < seedStr.length; i++) {
@@ -68,26 +36,13 @@ export function createNeutralPlaceholderSvg(
     </defs>
     <rect width="400" height="400" fill="url(#bg)"/>
     <rect x="18" y="18" width="364" height="364" rx="22" fill="#ffffff" fill-opacity="0.55" stroke="#d6d3c9" stroke-width="1.25"/>
-    ${itemBadge ? `<rect x="34" y="34" width="48" height="24" rx="8" fill="${accent}" fill-opacity="0.1"/>
-    <text x="58" y="50" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="${accent}" text-anchor="middle">${escapeXml(itemBadge)}</text>` : ''}
-    <g transform="translate(164, 78)">
-      <circle cx="36" cy="36" r="34" fill="${accent}" fill-opacity="0.07"/>
-      <circle cx="36" cy="36" r="26" fill="#ffffff" stroke="${accent}" stroke-opacity="0.35" stroke-width="1.5"/>
-      <path d="M26 31 L30 27 L42 27 L46 31 L49 31 A2.5 2.5 0 0 1 51.5 33.5 L51.5 45.5 A2.5 2.5 0 0 1 49 48 L23 48 A2.5 2.5 0 0 1 20.5 45.5 L20.5 33.5 A2.5 2.5 0 0 1 23 31 Z" fill="none" stroke="${accent}" stroke-width="2" stroke-linejoin="round"/>
-      <circle cx="36" cy="39" r="5.5" fill="none" stroke="${accent}" stroke-width="1.8"/>
+    <g transform="translate(152, 134)">
+      <circle cx="48" cy="48" r="46" fill="${accent}" fill-opacity="0.07"/>
+      <circle cx="48" cy="48" r="35" fill="#ffffff" stroke="${accent}" stroke-opacity="0.35" stroke-width="1.75"/>
+      <path d="M35 41 L40 36 L56 36 L61 41 L65 41 A3 3 0 0 1 68 44 L68 60 A3 3 0 0 1 65 63 L31 63 A3 3 0 0 1 28 60 L28 44 A3 3 0 0 1 31 41 Z" fill="none" stroke="${accent}" stroke-width="2.2" stroke-linejoin="round"/>
+      <circle cx="48" cy="52" r="7.5" fill="none" stroke="${accent}" stroke-width="2"/>
     </g>
-    <g transform="translate(200, 178)">
-      <rect x="-105" y="-12" width="210" height="23" rx="11.5" fill="${accent}" fill-opacity="0.09"/>
-      <text x="0" y="3.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="10.5" font-weight="700" fill="${accent}" text-anchor="middle" letter-spacing="0.4">${safeCategory.toUpperCase()}</text>
-    </g>
-    ${safeBrandXml ? `<text x="200" y="216" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="700" fill="#57534e" text-anchor="middle">${safeBrandXml}</text>` : ''}
-    <text x="200" y="${safeBrandXml ? 242 : 226}" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="800" fill="#1c1917" text-anchor="middle">${line1}</text>
-    ${line2 ? `<text x="200" y="${safeBrandXml ? 263 : 247}" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="800" fill="#1c1917" text-anchor="middle">${line2}</text>` : ''}
-    ${safeSize ? `<text x="200" y="${line2 ? 290 : 272}" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="600" fill="#78716c" text-anchor="middle">${safeSize}</text>` : ''}
-    <g transform="translate(200, 342)">
-      <rect x="-98" y="-13" width="196" height="24" rx="12" fill="#f5f5f4" stroke="#e7e5e4" stroke-width="1"/>
-      <text x="0" y="3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="10" font-weight="600" fill="#57534e" text-anchor="middle">Foto autentica in aggiornamento</text>
-    </g>
+    <text x="200" y="266" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="700" fill="${accent}" text-anchor="middle" letter-spacing="0.5">${safeCategory.toUpperCase()}</text>
   </svg>`;
 
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;

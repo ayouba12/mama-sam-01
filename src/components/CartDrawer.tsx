@@ -3,6 +3,7 @@ import { X, Trash2, Plus, Minus, ShoppingBag, ArrowRight, MapPin, Info } from 'l
 import { CartItem } from '../types';
 import { resolveProductImage } from '../utils/imageHelper';
 import { getContainsList } from '../utils/allergenHelper';
+import { getCleanObservedPrice, getCleanPackageSize, getCleanProductName } from '../utils/productDisplayHelper';
 import { OptimizedImage } from './OptimizedImage';
 
 interface CartDrawerProps {
@@ -31,6 +32,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   );
   const totalCount = items.reduce((sum, item) => sum + item.quantity, 0);
   const hasDeclaredAllergens = items.some(it => getContainsList(it.product.dietaryInfo).length > 0);
+  const hasUnpricedItems = items.some(it => it.product.price == null || it.product.price <= 0);
 
   return (
     <div className="fixed inset-0 z-50 overflow-hidden">
@@ -82,11 +84,14 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               items.map((item) => {
                 const hasPrice = item.product.price != null && item.product.price > 0;
                 const lineTotal = hasPrice ? (item.product.price! * item.quantity).toFixed(2) : null;
+                const cleanSize = getCleanPackageSize(item.product.packageSize);
+                const displayName = getCleanProductName(item.product.name);
+                const cleanObserved = getCleanObservedPrice(item.product.observedPrice);
                 return (
                   <div key={item.product.id} className="py-3.5 flex gap-3">
                     <OptimizedImage
                       src={resolveProductImage(item.product)}
-                      alt={item.product.name}
+                      alt={displayName}
                       width={80}
                       height={80}
                       widths={[80, 160]}
@@ -98,20 +103,25 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     <div className="flex-1 min-w-0">
                       <div className="flex items-start justify-between gap-2">
                         <h4 className="font-bold text-xs sm:text-[13px] text-slate-900 leading-snug truncate">
-                          {item.product.name}
+                          {displayName}
                         </h4>
                         <button
                           onClick={() => onRemoveItem(item.product.id)}
                           className="text-slate-400 hover:text-rose-600 p-0.5 cursor-pointer"
                           title="Rimuovi articolo"
-                          aria-label={`Rimuovi ${item.product.name}`}
+                          aria-label={`Rimuovi ${displayName}`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
 
                       <p className="text-[11px] text-slate-500 mb-2">
-                        {item.product.packageSize} · {hasPrice ? `€${item.product.price!.toFixed(2)} cad.` : (item.product.observedPrice ? `Stima: ${item.product.observedPrice}` : 'Prezzo in cassa')}
+                        {[
+                          cleanSize,
+                          hasPrice
+                            ? `€${item.product.price!.toFixed(2)} cad.`
+                            : (cleanObserved ? `Stima: ${cleanObserved}` : 'Prezzo in negozio')
+                        ].filter(Boolean).join(' · ')}
                       </p>
 
                       <div className="flex items-center justify-between">
@@ -137,7 +147,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         </div>
 
                         <span className="font-bold text-xs sm:text-sm text-slate-900">
-                          {lineTotal ? `€${lineTotal}` : (item.product.observedPrice ? `${item.product.observedPrice} (da conf.)` : 'In cassa')}
+                          {lineTotal ? `€${lineTotal}` : (cleanObserved || 'In negozio')}
                         </span>
                       </div>
                     </div>
@@ -169,11 +179,18 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               )}
 
               {/* Subtotal */}
-              <div className="flex items-baseline justify-between pt-1">
-                <span className="text-xs text-slate-600 font-medium">Totale Stimato:</span>
-                <span className="font-extrabold text-xl text-slate-900">
-                  €{subtotal.toFixed(2)}
-                </span>
+              <div className="pt-1">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-xs text-slate-600 font-medium">Totale Stimato:</span>
+                  <span className="font-extrabold text-xl text-slate-900">
+                    €{subtotal.toFixed(2)}
+                  </span>
+                </div>
+                {hasUnpricedItems && (
+                  <p className="text-[11px] text-amber-800 mt-0.5 text-right">
+                    Alcuni prezzi verranno confermati in cassa al ritiro.
+                  </p>
+                )}
               </div>
 
               {/* Action Buttons */}

@@ -18,6 +18,13 @@ import {
   calculateDiscountPercentage,
   formatDateToItalian 
 } from '../utils/promotionsHelper';
+import {
+  getCleanOrigin,
+  getCleanPackageSize,
+  getNonDuplicateBrand,
+  getCleanObservedPrice,
+  getCleanProductName
+} from '../utils/productDisplayHelper';
 
 interface ProductDetailModalProps {
   product: Product | null;
@@ -67,20 +74,24 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     ? dietary.warningNote.trim()
     : '';
 
+  const displayName = getCleanProductName(product.name);
+  const nonDupBrand = getNonDuplicateBrand(product.brand, displayName);
+  const cleanOrigin = getCleanOrigin(product.origin);
+  const cleanSize = getCleanPackageSize(product.packageSize);
+  const cleanObservedPrice = getCleanObservedPrice(product.observedPrice);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/60 backdrop-blur-2xs overflow-y-auto animate-fade-fast">
       <div className="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl border border-stone-200 my-auto sm:my-8 animate-slide-up-mobile will-change-transform">
         
         {/* Header */}
         <div className="p-4 border-b border-stone-200 flex items-center justify-between bg-stone-50">
-          <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800">
-            <span>{product.brand && product.brand !== 'Non identificata' ? product.brand : product.category}</span>
-            <span>·</span>
-            <span className="text-slate-600">{product.category}</span>
-            {product.origin && !product.origin.toLowerCase().includes('da verificare') && (
+          <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800 truncate pr-2">
+            <span className="truncate">{product.category}</span>
+            {cleanOrigin && (
               <>
-                <span>·</span>
-                <span className="text-slate-500">{product.origin}</span>
+                <span className="text-slate-300">·</span>
+                <span className="text-slate-500 truncate">{cleanOrigin}</span>
               </>
             )}
           </div>
@@ -98,7 +109,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           <div className="aspect-square max-h-64 w-full rounded-xl overflow-hidden bg-stone-50 border border-stone-200 relative">
             <OptimizedImage
               src={resolveProductImage(product)}
-              alt={product.name}
+              alt={displayName}
               width={400}
               height={400}
               widths={[240, 400, 800]}
@@ -109,19 +120,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
             {/* Badges */}
             <div className="absolute top-3 left-3 right-3 flex items-start justify-between gap-1 pointer-events-none">
-              {product.verificationStatus === 'da_identificare' ? (
-                <span className="px-2 py-0.5 bg-purple-700 text-white text-[10px] font-bold rounded-md shadow-xs uppercase tracking-wider">
-                  Da Identificare
-                </span>
-              ) : product.verificationStatus === 'da_verificare' ? (
-                <span className="px-2 py-0.5 bg-amber-600 text-white text-[10px] font-bold rounded-md shadow-xs uppercase tracking-wider">
-                  Da Verificare al Banco
-                </span>
-              ) : product.verificationStatus === 'in_revisione' ? (
-                <span className="px-2 py-0.5 bg-blue-600 text-white text-[10px] font-bold rounded-md shadow-xs uppercase tracking-wider">
-                  In Revisione
-                </span>
-              ) : isProductNewArrival(product) ? (
+              {isProductNewArrival(product) ? (
                 <span className="px-2 py-0.5 bg-[#124b2e] text-white text-[10px] font-bold rounded-md shadow-xs flex items-center gap-1 uppercase tracking-wider">
                   <Sparkles className="w-2.5 h-2.5 text-amber-300" />
                   <span>Nuovo Arrivo</span>
@@ -146,11 +145,17 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
           <div>
             <h3 className="font-bold text-lg sm:text-xl text-slate-900 leading-snug">
-              {product.name}
+              {displayName}
             </h3>
-            <p className="text-xs text-slate-500 mt-1">
-              {product.packageSize} {product.brand && product.brand !== 'Non identificata' && `· Marca: ${product.brand}`} {product.sku && `· Codice: ${product.sku}`}
-            </p>
+            {(cleanSize || nonDupBrand || product.sku) && (
+              <p className="text-xs text-slate-500 mt-1">
+                {[
+                  cleanSize,
+                  nonDupBrand ? `Marca: ${nonDupBrand}` : '',
+                  product.sku ? `Codice: ${product.sku}` : ''
+                ].filter(Boolean).join(' · ')}
+              </p>
+            )}
           </div>
 
           {product.description && (
@@ -300,7 +305,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 ? (product.stock > 0
                     ? `Disponibile in Negozio (${product.stock})`
                     : (product.verificationStatus !== 'verificato_etichetta'
-                        ? 'Da contare al banco (Stock: 0)'
+                        ? 'Disponibile in Negozio'
                         : 'Esaurito'))
                 : 'Disponibile per il Ritiro'}
             </span>
@@ -330,16 +335,16 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 </>
               ) : (
                 <div className="flex flex-col">
-                  <span className="text-xs text-slate-500 font-medium">Prezzo indicativo cartellino:</span>
+                  <span className="text-xs text-slate-500 font-medium">
+                    {cleanObservedPrice ? 'Prezzo indicativo:' : 'Prezzo:'}
+                  </span>
                   <div className="flex items-baseline gap-2">
                     <span className="text-xl sm:text-2xl font-extrabold text-emerald-900">
-                      {product.observedPrice && product.observedPrice !== 'Non leggibile' && product.observedPrice !== 'Non confermato'
-                        ? product.observedPrice
-                        : 'Da verificare in cassa'}
+                      {cleanObservedPrice || 'Prezzo in negozio'}
                     </span>
                   </div>
-                  <span className="text-[10px] text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200 mt-1">
-                    Rilevato da inventario foto. Conferma esatta allo scontrino di cassa al ritiro.
+                  <span className="text-[10px] text-slate-500 mt-0.5">
+                    Importo esatto confermato allo scontrino al ritiro.
                   </span>
                 </div>
               )}

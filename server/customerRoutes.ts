@@ -107,6 +107,7 @@ const deletedCustomerIds = new Set<string>();
 const suspendedCustomerIds = new Set<string>();
 const consumedChallengeIds = new Set<string>();
 const otpRateMap = new Map<string, { count: number; windowStart: number; lastSentAt: number }>();
+const phoneLoginRateMap = new Map<string, { count: number; windowStart: number }>();
 
 function checkOtpRateLimit(key: string, maxRequests: number, enforceCooldown: boolean): string | null {
   const now = Date.now();
@@ -124,6 +125,26 @@ function checkOtpRateLimit(key: string, maxRequests: number, enforceCooldown: bo
   }
   entry.count += 1;
   entry.lastSentAt = now;
+  return null;
+}
+
+function checkPhoneLoginRateLimit(key: string, maxRequests: number): string | null {
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  if (phoneLoginRateMap.size > 5000) {
+    for (const [k, v] of phoneLoginRateMap.entries()) {
+      if (now - v.windowStart > windowMs) phoneLoginRateMap.delete(k);
+    }
+  }
+  const entry = phoneLoginRateMap.get(key);
+  if (!entry || now - entry.windowStart > windowMs) {
+    phoneLoginRateMap.set(key, { count: 1, windowStart: now });
+    return null;
+  }
+  if (entry.count >= maxRequests) {
+    return 'Troppi tentativi di accesso di recente. Riprova tra qualche minuto.';
+  }
+  entry.count += 1;
   return null;
 }
 
@@ -949,6 +970,10 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
       });
     }
 
+    if (normalizedPhone && !order.customerPhoneNormalized) {
+      order.customerPhoneNormalized = normalizedPhone;
+    }
+
     if (targetCustomerId && targetCustomerId !== order.customerId) {
       order.customerId = targetCustomerId;
       const localOrders = readData<any[]>('orders.json', []);
@@ -1176,6 +1201,154 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
       });
     });
 
+    async function upsertActiveCustomerByPhone(
+      normalizedPhone: string,
+      rawPhone: unknown,
+      optionalDisplayName?: string
+    ): Promise<{ customer?: CustomerRecord; isNewAccount: boolean; suspended?: boolean }> {
+      const nowIso = new Date().toISOString();
+      const cleanOptionalName =
+        typeof optionalDisplayName === 'string' && optionalDisplayName.trim().length >= 2
+          ? optionalDisplayName.trim().substring(0, 80)
+          : '';
+
+      let customer = await findCustomerByPhone(normalizedPhone);
+      if (customer) {
+        if (customer.status === 'suspended') {
+          return { isNewAccount: false, suspended: true };
+        }
+        customer = {
+          ...customer,
+          displayName: customer.displayName || cleanOptionalName || '',
+          role: 'customer',
+          phoneVerifiedAt: nowIso,
+          lastLoginAt: nowIso,
+          updatedAt: nowIso
+        };
+        await saveCustomerRecord(customer);
+        return { customer, isNewAccount: false };
+      }
+
+      // Infer optional friendly name from prior checkout orders placed with this phone if not supplied
+      const existingOrders = await loadOrdersMerged();
+      const matchingOrders = existingOrders.filter(
+        o => (o.customerPhoneNormalized || normalizeCustomerPhone(o.customerPhone)) === normalizedPhone
+      );
+      const inferredName = cleanOptionalName || matchingOrders[0]?.customerName || '';
+
+      customer = {
+        id: `cus-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+        phone: normalizedPhone,
+        phoneRaw: typeof rawPhone === 'string' ? rawPhone.trim().substring(0, 30) : normalizedPhone,
+        displayName: String(inferredName).trim().substring(0, 80),
+        role: 'customer',
+        status: 'active',
+        tokenVersion: 1,
+        phoneVerifiedAt: nowIso,
+        lastLoginAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      await saveCustomerRecord(customer);
+
+      // Link any prior guest orders matching this phone number
+      if (matchingOrders.length > 0) {
+        const localOrders = readData<any[]>('orders.json', []);
+        let touchedLocal = false;
+        for (const ord of localOrders) {
+          const ordNorm = ord.customerPhoneNormalized || normalizeCustomerPhone(ord.customerPhone);
+          if (ordNorm === normalizedPhone && !ord.customerId) {
+            ord.customerId = customer.id;
+            ord.customerPhoneNormalized = normalizedPhone;
+            touchedLocal = true;
+          }
+        }
+        if (touchedLocal) writeData('orders.json', localOrders);
+
+        if (isServerSupabaseConfigured() && supabaseServer) {
+          try {
+            await supabaseServer
+              .from('orders')
+              .update({ customer_id: customer.id, customer_phone_normalized: normalizedPhone })
+              .eq('customer_phone_normalized', normalizedPhone)
+              .is('customer_id', null);
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+
+      await createNotification({
+        customerId: customer.id,
+        type: 'account_update',
+        title: 'Account attivato con successo',
+        body: matchingOrders.length > 0
+          ? `Benvenuto su Mama Sam Mini Market! Abbiamo collegato ${matchingOrders.length} ${matchingOrders.length === 1 ? 'ordine precedente' : 'ordini precedenti'} al tuo numero.`
+          : 'Benvenuto su Mama Sam Mini Market! Da qui puoi seguire i tuoi ordini e scriverci direttamente.'
+      });
+
+      emitRealtimeEvent({
+        target: 'admin',
+        event: 'customer:registered',
+        data: {
+          id: customer.id,
+          phone: customer.phone,
+          displayName: customer.displayName,
+          createdAt: customer.createdAt
+        }
+      });
+
+      return { customer, isNewAccount: true };
+    }
+
+    // 1b. Instant Phone-Only Customer Login / Account Creation (No OTP wait)
+    app.post('/api/customer/auth/phone-login', async (req: Request, res: Response) => {
+      if (
+        req.body &&
+        ('role' in req.body || 'status' in req.body || 'permissions' in req.body || 'tokenVersion' in req.body)
+      ) {
+        return res.status(403).json({
+          error: 'Operazione non consentita: ruolo e stato sono gestiti esclusivamente dal sistema.'
+        });
+      }
+
+      const clientIp = getClientIp(req);
+      const ipLimitErr = checkPhoneLoginRateLimit(`ip:${clientIp}`, 15);
+      if (ipLimitErr) {
+        return res.status(429).json({ error: ipLimitErr });
+      }
+
+      const rawPhone = req.body?.phone;
+      const normalizedPhone = normalizeCustomerPhone(rawPhone);
+      if (!normalizedPhone) {
+        return res.status(400).json({
+          error: 'Inserisci un numero di telefono valido (es. +39 351 000 0000 oppure 351 000 0000).'
+        });
+      }
+
+      const phoneLimitErr = checkPhoneLoginRateLimit(`phone:${normalizedPhone}`, 10);
+      if (phoneLimitErr) {
+        return res.status(429).json({ error: phoneLimitErr });
+      }
+
+      const optionalName = typeof req.body?.displayName === 'string' ? req.body.displayName : '';
+      const result = await upsertActiveCustomerByPhone(normalizedPhone, rawPhone, optionalName);
+      if (result.suspended || !result.customer) {
+        return res.status(403).json({
+          error: 'Account sospeso dall’amministratore. Contatta Mama Sam Mini Market per assistenza.'
+        });
+      }
+
+      const { token, expiresAt } = issueCustomerSessionToken(result.customer);
+      return res.json({
+        success: true,
+        isNewAccount: result.isNewAccount,
+        token,
+        expiresAt,
+        customer: result.customer
+      });
+    });
+
     // 2. Customer OTP Verification -> Auto-Activate New Account or Log In Existing Account
     app.post('/api/customer/auth/verify-otp', async (req: Request, res: Response) => {
       const normalizedPhone = normalizeCustomerPhone(req.body?.phone);
@@ -1287,103 +1460,20 @@ export function createCustomerService(deps: CustomerRoutesDeps) {
         }
       }
 
-      // Find or create single unique customer record for this normalized phone number
-      let customer = await findCustomerByPhone(normalizedPhone);
-      let isNewAccount = false;
-
-      if (customer) {
-        if (customer.status === 'suspended') {
-          return res.status(403).json({
-            error: 'Account sospeso dall’amministratore. Contatta Mama Sam Mini Market per assistenza.'
-          });
-        }
-        customer = {
-          ...customer,
-          role: 'customer',
-          phoneVerifiedAt: nowIso,
-          lastLoginAt: nowIso,
-          updatedAt: nowIso
-        };
-        await saveCustomerRecord(customer);
-      } else {
-        isNewAccount = true;
-        // Infer optional friendly name from prior checkout orders placed with this phone if any
-        const existingOrders = await loadOrdersMerged();
-        const matchingOrders = existingOrders.filter(
-          o => (o.customerPhoneNormalized || normalizeCustomerPhone(o.customerPhone)) === normalizedPhone
-        );
-        const inferredName = matchingOrders[0]?.customerName || '';
-
-        customer = {
-          id: `cus-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
-          phone: normalizedPhone,
-          phoneRaw: typeof req.body?.phone === 'string' ? req.body.phone.trim().substring(0, 30) : normalizedPhone,
-          displayName: inferredName,
-          role: 'customer',
-          status: 'active',
-          tokenVersion: 1,
-          phoneVerifiedAt: nowIso,
-          lastLoginAt: nowIso,
-          createdAt: nowIso,
-          updatedAt: nowIso
-        };
-        await saveCustomerRecord(customer);
-
-        // Link any prior guest orders matching this verified phone number
-        if (matchingOrders.length > 0) {
-          const localOrders = readData<any[]>('orders.json', []);
-          let touchedLocal = false;
-          for (const ord of localOrders) {
-            const ordNorm = ord.customerPhoneNormalized || normalizeCustomerPhone(ord.customerPhone);
-            if (ordNorm === normalizedPhone && !ord.customerId) {
-              ord.customerId = customer.id;
-              ord.customerPhoneNormalized = normalizedPhone;
-              touchedLocal = true;
-            }
-          }
-          if (touchedLocal) writeData('orders.json', localOrders);
-
-          if (isServerSupabaseConfigured() && supabaseServer) {
-            try {
-              await supabaseServer
-                .from('orders')
-                .update({ customer_id: customer.id, customer_phone_normalized: normalizedPhone })
-                .eq('customer_phone_normalized', normalizedPhone)
-                .is('customer_id', null);
-            } catch {
-              // Non-fatal
-            }
-          }
-        }
-
-        await createNotification({
-          customerId: customer.id,
-          type: 'account_update',
-          title: 'Account attivato con successo',
-          body: matchingOrders.length > 0
-            ? `Benvenuto su Mama Sam Mini Market! Abbiamo collegato ${matchingOrders.length} ${matchingOrders.length === 1 ? 'ordine precedente' : 'ordini precedenti'} al tuo numero.`
-            : 'Benvenuto su Mama Sam Mini Market! Da qui puoi seguire i tuoi ordini e scriverci direttamente.'
-        });
-
-        emitRealtimeEvent({
-          target: 'admin',
-          event: 'customer:registered',
-          data: {
-            id: customer.id,
-            phone: customer.phone,
-            displayName: customer.displayName,
-            createdAt: customer.createdAt
-          }
+      const result = await upsertActiveCustomerByPhone(normalizedPhone, req.body?.phone);
+      if (result.suspended || !result.customer) {
+        return res.status(403).json({
+          error: 'Account sospeso dall’amministratore. Contatta Mama Sam Mini Market per assistenza.'
         });
       }
 
-      const { token, expiresAt } = issueCustomerSessionToken(customer);
+      const { token, expiresAt } = issueCustomerSessionToken(result.customer);
       return res.json({
         success: true,
-        isNewAccount,
+        isNewAccount: result.isNewAccount,
         token,
         expiresAt,
-        customer
+        customer: result.customer
       });
     });
 

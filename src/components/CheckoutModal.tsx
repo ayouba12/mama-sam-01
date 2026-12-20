@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   X, 
   MapPin, 
@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { CartItem, CustomerAccount, Order, StoreSettings } from '../types';
 import { getContainsList } from '../utils/allergenHelper';
+import { getCleanObservedPrice, getCleanPackageSize, getCleanProductName } from '../utils/productDisplayHelper';
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -20,6 +21,13 @@ interface CheckoutModalProps {
   customer?: CustomerAccount | null;
   customerToken?: string;
   onOpenCustomerPortal?: (tab?: 'orders' | 'notifications' | 'messages' | 'profile') => void;
+}
+
+function createIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `ord-req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
@@ -40,29 +48,53 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
+  const idempotencyKeyRef = useRef<string>(createIdempotencyKey());
+
+  const isSunday = new Date().getDay() === 0;
+  const eveningClosingLabel = isSunday ? '20:00' : '20:30';
+  const eveningPickupValue = `Oggi in serata (prima delle ${eveningClosingLabel})`;
 
   useEffect(() => {
-    if (isOpen && customer) {
-      setCustomerPhone(prev => (prev.trim() ? prev : customer.phone));
-      if (customer.displayName) {
-        setCustomerName(prev => (prev.trim() ? prev : customer.displayName!));
+    if (isOpen) {
+      setErrorMessage('');
+      if (customer) {
+        setCustomerPhone(prev => (prev.trim() ? prev : customer.phone));
+        if (customer.displayName) {
+          setCustomerName(prev => (prev.trim() ? prev : customer.displayName!));
+        }
       }
+    } else {
+      setCompletedOrder(null);
+      setErrorMessage('');
+      setCustomerNote('');
+      idempotencyKeyRef.current = createIdempotencyKey();
     }
   }, [isOpen, customer]);
 
   const subtotal = Number(
     items.reduce((sum, item) => sum + (item.product.price != null ? item.product.price : 0) * item.quantity, 0).toFixed(2)
   );
+  const totalUnits = items.reduce((sum, item) => sum + item.quantity, 0);
   const hasDeclaredAllergens = items.some(it => getContainsList(it.product.dietaryInfo).length > 0);
+  const hasUnpricedItems = items.some(it => it.product.price == null || it.product.price <= 0);
 
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setErrorMessage('');
 
-    if (!customerName.trim() || !customerPhone.trim()) {
-      setErrorMessage('Inserisci il tuo nome completo e un recapito telefonico.');
+    const cleanName = customerName.trim();
+    const cleanPhone = customerPhone.trim();
+    const phoneDigits = cleanPhone.replace(/\D/g, '').length;
+
+    if (cleanName.length < 2) {
+      setErrorMessage('Inserisci il tuo nome completo.');
+      return;
+    }
+    if (phoneDigits < 6) {
+      setErrorMessage('Inserisci un numero di telefono valido per la conferma del ritiro.');
       return;
     }
 
@@ -70,18 +102,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
     try {
       const payload = {
-        customerName,
-        customerPhone,
-        customerEmail,
+        customerName: cleanName,
+        customerPhone: cleanPhone,
+        customerEmail: customerEmail.trim(),
         pickupTimePreference,
-        customerNote,
+        customerNote: customerNote.trim(),
         items: items.map(i => ({
           productId: i.product.id,
           quantity: i.quantity
         }))
       };
 
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-Idempotency-Key': idempotencyKeyRef.current
+      };
       if (customerToken) {
         headers.Authorization = `Bearer ${customerToken}`;
       }
@@ -92,31 +128,46 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         body: JSON.stringify(payload)
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = {};
+        }
+      }
 
-      if (!res.ok) {
-        throw new Error(data.error || 'Invio dell\'ordine non riuscito. Verifica la disponibilità.');
+      if (!res.ok || !data?.order) {
+        throw new Error(data?.error || 'Invio dell\'ordine non riuscito. Verifica la disponibilità.');
       }
 
       setCompletedOrder(data.order);
       onOrderSuccess(data.order);
     } catch (err: any) {
-      setErrorMessage(err.message || 'Si è verificato un errore imprevisto.');
+      setErrorMessage(err?.message || 'Si è verificato un errore imprevisto.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleWhatsAppShare = () => {
-    if (!completedOrder) return;
-    const itemList = completedOrder.items
-      .map(i => `• ${i.quantity}x ${i.productName} (${i.packageSize}) - €${i.lineTotal.toFixed(2)}`)
-      .join('\n');
-
-    const msg = `Ciao Mama Sam! Ho appena effettuato un ordine per il ritiro in negozio:\n\n*Rif. Ordine:* ${completedOrder.orderNumber}\n*Cliente:* ${completedOrder.customerName}\n*Telefono:* ${completedOrder.customerPhone}\n*Orario Ritiro:* ${completedOrder.pickupTimePreference}\n\n*Prodotti Ordinati:*\n${itemList}\n\n*Totale:* €${completedOrder.total.toFixed(2)}\n*Punto di Ritiro:* Via Ugo Bassi 104, Messina\n${completedOrder.customerNote ? `*Note:* ${completedOrder.customerNote}` : ''}`;
-
-    window.open(`https://wa.me/${settings.whatsappNumber}?text=${encodeURIComponent(msg)}`, '_blank');
-  };
+  const whatsappHref = completedOrder
+    ? (() => {
+        const itemList = completedOrder.items
+          .map(i => {
+            const name = getCleanProductName(i.productName);
+            const size = getCleanPackageSize(i.packageSize);
+            const label = size ? `${name} (${size})` : name;
+            return i.lineTotal > 0
+              ? `• ${i.quantity}x ${label} - €${i.lineTotal.toFixed(2)}`
+              : `• ${i.quantity}x ${label} - prezzo in negozio`;
+          })
+          .join('\n');
+        const msg = `Ciao Mama Sam! Ho appena effettuato un ordine per il ritiro in negozio:\n\n*Rif. Ordine:* ${completedOrder.orderNumber}\n*Cliente:* ${completedOrder.customerName}\n*Telefono:* ${completedOrder.customerPhone}\n*Orario Ritiro:* ${completedOrder.pickupTimePreference}\n\n*Prodotti Ordinati:*\n${itemList}\n\n*Totale:* €${completedOrder.total.toFixed(2)}\n*Punto di Ritiro:* ${settings.address || 'Via Ugo Bassi 104, Messina'}\n${completedOrder.customerNote ? `*Note:* ${completedOrder.customerNote}` : ''}`;
+        const waDigits = String(settings.whatsappNumber || '').replace(/\D/g, '');
+        return `https://wa.me/${waDigits}?text=${encodeURIComponent(msg)}`;
+      })()
+    : '';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/60 backdrop-blur-2xs overflow-y-auto animate-fade-fast">
@@ -205,13 +256,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   </button>
                 )}
 
-                <button
-                  onClick={handleWhatsAppShare}
+                <a
+                  href={whatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="w-full py-3 px-4 bg-[#128c7e] hover:bg-[#075e54] text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
                 >
                   <MessageCircle className="w-4 h-4 text-white" />
                   <span>Invia Dettagli Ordine a Mama Sam su WhatsApp</span>
-                </button>
+                </a>
 
                 <button
                   onClick={onClose}
@@ -256,18 +309,21 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <span>€{subtotal.toFixed(2)}</span>
                 </div>
                 <div className="max-h-36 overflow-y-auto space-y-1.5 divide-y divide-stone-100 pr-1">
-                  {items.map(item => (
-                    <div key={item.product.id} className="pt-1.5 text-slate-700 first:pt-0">
-                      <div className="flex justify-between font-medium text-slate-900">
-                        <span className="truncate pr-2">{item.quantity}x {item.product.name}</span>
-                        <span className="shrink-0">
-                          {item.product.price != null && item.product.price > 0
-                            ? `€${(item.product.price * item.quantity).toFixed(2)}`
-                            : (item.product.observedPrice ? `${item.product.observedPrice}` : 'In cassa')}
-                        </span>
+                  {items.map(item => {
+                    const cleanObserved = getCleanObservedPrice(item.product.observedPrice);
+                    return (
+                      <div key={item.product.id} className="pt-1.5 text-slate-700 first:pt-0">
+                        <div className="flex justify-between font-medium text-slate-900">
+                          <span className="truncate pr-2">{item.quantity}x {getCleanProductName(item.product.name)}</span>
+                          <span className="shrink-0">
+                            {item.product.price != null && item.product.price > 0
+                              ? `€${(item.product.price * item.quantity).toFixed(2)}`
+                              : (cleanObserved || 'In negozio')}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
@@ -286,9 +342,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <input
                   type="text"
                   required
+                  maxLength={100}
                   placeholder="es. Mario Rossi o Blessing Adeleke"
                   value={customerName}
-                  onChange={e => setCustomerName(e.target.value)}
+                  onChange={e => {
+                    setCustomerName(e.target.value);
+                    if (errorMessage) setErrorMessage('');
+                  }}
                   className="w-full px-3 py-2 text-base sm:text-sm border border-stone-300 rounded-xl focus:border-[#124b2e] outline-hidden"
                 />
               </div>
@@ -301,9 +361,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <input
                   type="tel"
                   required
+                  maxLength={30}
                   placeholder="es. +39 351 000 0000"
                   value={customerPhone}
-                  onChange={e => setCustomerPhone(e.target.value)}
+                  onChange={e => {
+                    setCustomerPhone(e.target.value);
+                    if (errorMessage) setErrorMessage('');
+                  }}
                   className="w-full px-3 py-2 text-base sm:text-sm border border-stone-300 rounded-xl focus:border-[#124b2e] outline-hidden"
                 />
               </div>
@@ -315,6 +379,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </label>
                 <input
                   type="email"
+                  maxLength={100}
                   placeholder="tua.email@esempio.com"
                   value={customerEmail}
                   onChange={e => setCustomerEmail(e.target.value)}
@@ -334,7 +399,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 >
                   <option value="In circa 30 minuti">In circa 30 minuti (Più rapido)</option>
                   <option value="Oggi nel pomeriggio">Oggi nel pomeriggio</option>
-                  <option value="Oggi in serata (prima delle 20:30)">Oggi in serata (prima delle 20:30)</option>
+                  <option value={eveningPickupValue}>{eveningPickupValue}</option>
                   <option value="Domani mattina">Domani mattina</option>
                   <option value="Altro orario">Altro orario (specifica nelle note)</option>
                 </select>
@@ -347,6 +412,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </label>
                 <textarea
                   rows={2}
+                  maxLength={500}
                   placeholder="es. Preferisco platani molto maturi, oppure chiamatemi appena pronto."
                   value={customerNote}
                   onChange={e => setCustomerNote(e.target.value)}
@@ -356,10 +422,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
               {/* Order total & payment policy */}
               <div className="pt-2 border-t border-stone-200">
-                <div className="flex items-baseline justify-between mb-2">
-                  <span className="text-xs text-slate-600 font-medium">Totale Articoli ({items.length} prodotti):</span>
+                <div className="flex items-baseline justify-between mb-1">
+                  <span className="text-xs text-slate-600 font-medium">
+                    Totale Articoli ({totalUnits} {totalUnits === 1 ? 'pezzo' : 'pezzi'}):
+                  </span>
                   <span className="font-extrabold text-lg text-slate-900">€{subtotal.toFixed(2)}</span>
                 </div>
+                {hasUnpricedItems && (
+                  <p className="text-[11px] text-amber-800 mb-2">
+                    Alcuni articoli nel carrello hanno il prezzo confermato direttamente in cassa al ritiro.
+                  </p>
+                )}
                 
                 <p className="text-[11px] text-slate-500 leading-snug mb-4 bg-stone-50 p-2.5 rounded-lg border border-stone-200">
                   💳 <strong>Pagamento al Ritiro:</strong> Pagherai comodamente al momento del ritiro presso Mama Sam con Contanti, Carta o Satispay.

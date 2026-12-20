@@ -949,7 +949,7 @@ const customerService = createCustomerService({
 
 // ----------------- AUTHORITATIVE SERVER PROMOTION & PRICING ENGINE -----------------
 function isServerProductDiscountActive(product: any, now: Date = new Date()): boolean {
-  if (product.isAvailable === false || (product.stock !== undefined && product.stock <= 0)) {
+  if (product.isAvailable === false || (product.stock != null && product.stock <= 0)) {
     return false;
   }
   if (product.discountActive === false) {
@@ -2234,16 +2234,8 @@ app.get('/api/orders', requireAdminAuth, async (_req: Request, res: Response) =>
 app.post('/api/orders', async (req: Request, res: Response) => {
   const clientIp = getClientIp(req);
 
-  // 1. Order abuse rate limiting (max 5 orders per 15 minutes per IP)
-  if (!checkOrderRateLimit(clientIp)) {
-    logSecurityEvent('rate_limit_exceeded', req, 'Limite invio ordini superato (5 ordini in 15m)');
-    return res.status(429).json({
-      error: 'Hai raggiunto il limite temporaneo di invio ordini (massimo 5 ordini ogni 15 minuti). Per ordini multipli o assistenza immediata, contattaci telefonicamente.'
-    });
-  }
-
-  // 2. Idempotency Key protection (prevent duplicate orders / double stock decrements)
-  const rawIdempotencyKey = req.headers['x-idempotency-key'] || req.body.idempotencyKey;
+  // 1. Idempotency Key protection BEFORE rate limit so retries never trigger spurious 429s
+  const rawIdempotencyKey = req.headers['x-idempotency-key'] || req.body?.idempotencyKey;
   const idempotencyKey = typeof rawIdempotencyKey === 'string' && rawIdempotencyKey.trim().length > 0
     ? rawIdempotencyKey.trim().substring(0, 100)
     : undefined;
@@ -2263,7 +2255,17 @@ app.post('/api/orders', async (req: Request, res: Response) => {
         error: 'Ordine già in fase di elaborazione. Attendi la conferma.'
       });
     }
+  }
 
+  // 2. Order abuse rate limiting (max 5 orders per 15 minutes per IP)
+  if (!checkOrderRateLimit(clientIp)) {
+    logSecurityEvent('rate_limit_exceeded', req, 'Limite invio ordini superato (5 ordini in 15m)');
+    return res.status(429).json({
+      error: 'Hai raggiunto il limite temporaneo di invio ordini (massimo 5 ordini ogni 15 minuti). Per ordini multipli o assistenza immediata, contattaci telefonicamente.'
+    });
+  }
+
+  if (idempotencyKey) {
     inFlightOrderKeys.add(idempotencyKey);
   }
 
@@ -2312,16 +2314,34 @@ app.post('/api/orders', async (req: Request, res: Response) => {
     const orderItems: any[] = [];
     let calculatedSubtotal = 0;
 
+    // Consolidate duplicate productId lines and validate quantities safely (1..99)
+    const consolidatedMap = new Map<string, number>();
+    for (const rawItem of items) {
+      if (!rawItem || typeof rawItem.productId !== 'string' || !rawItem.productId.trim()) {
+        return res.status(400).json({ error: 'Prodotto non valido nel carrello.' });
+      }
+      const pid = rawItem.productId.trim();
+      const parsedQty = Number(rawItem.quantity);
+      const qty = Number.isFinite(parsedQty) ? Math.floor(parsedQty) : 1;
+      if (qty < 1) {
+        return res.status(400).json({ error: 'La quantità di ogni prodotto deve essere almeno 1.' });
+      }
+      const nextTotal = (consolidatedMap.get(pid) || 0) + qty;
+      if (nextTotal > 99) {
+        return res.status(400).json({ error: 'Quantità massima consentita per singolo articolo: 99 unità.' });
+      }
+      consolidatedMap.set(pid, nextTotal);
+    }
+
     // Validate every product and re-compute authoritative price and stock on server
-    for (const item of items) {
-      const product = products.find(p => p.id === item.productId);
+    for (const [productId, requestedQty] of consolidatedMap.entries()) {
+      const product = products.find(p => p.id === productId);
       if (!product) {
-        return res.status(400).json({ error: `Prodotto non trovato: ${item.productId}` });
+        return res.status(400).json({ error: `Prodotto non trovato: ${productId}` });
       }
       if (!product.isAvailable) {
         return res.status(400).json({ error: `Articolo attualmente non disponibile: ${product.name}` });
       }
-      const requestedQty = Math.max(1, Math.floor(Number(item.quantity) || 1));
       if (product.verificationStatus === 'verificato_etichetta' && product.stock != null && product.stock < requestedQty) {
         return res.status(400).json({
           error: `Giacenza insufficiente per ${product.name}. Solo ${product.stock} unità disponibili.`
@@ -2353,9 +2373,16 @@ app.post('/api/orders', async (req: Request, res: Response) => {
 
     calculatedSubtotal = Number(calculatedSubtotal.toFixed(2));
 
-    // Generate unique order number (e.g. MS-2026-XXXX)
-    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-    const orderNumber = `MS-2026-${randomSuffix}`;
+    const sanitizedPickupTime = String(pickupTimePreference || 'In circa 30 minuti').trim().substring(0, 100) || 'In circa 30 minuti';
+
+    // Load existing orders once to avoid duplicate order numbers
+    const orders = readData<any[]>('orders.json', []);
+    const existingNumbers = new Set(orders.map(o => o?.orderNumber));
+    const currentYear = new Date().getFullYear();
+    let orderNumber = `MS-${currentYear}-${crypto.randomInt(1000, 10000)}`;
+    for (let attempt = 0; attempt < 10 && existingNumbers.has(orderNumber); attempt++) {
+      orderNumber = `MS-${currentYear}-${crypto.randomInt(100000, 1000000)}`;
+    }
 
     const newOrder = {
       id: `ord-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
@@ -2367,7 +2394,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       customerPhone: sanitizedPhone,
       customerPhoneNormalized,
       customerEmail: sanitizedEmail,
-      pickupTimePreference: pickupTimePreference || 'In circa 30 minuti',
+      pickupTimePreference: sanitizedPickupTime,
       customerNote: sanitizedNote,
       items: orderItems,
       subtotal: calculatedSubtotal,
@@ -2414,7 +2441,6 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       }
     }
 
-    const orders = readData<any[]>('orders.json', []);
     orders.unshift(newOrder);
 
     // Write changes safely to local storage

@@ -14,6 +14,13 @@ import { Product } from '../types';
 import { resolveProductImage } from '../utils/imageHelper';
 import { getContainsList, getDietaryBadges } from '../utils/allergenHelper';
 import { isProductDiscountActive, isProductNewArrival, calculateDiscountPercentage } from '../utils/promotionsHelper';
+import {
+  getCardTopLabel,
+  getCleanOrigin,
+  getCleanPackageSize,
+  getCleanObservedPrice,
+  getCleanProductName
+} from '../utils/productDisplayHelper';
 import { OptimizedImage } from './OptimizedImage';
 
 interface ProductCatalogProps {
@@ -48,6 +55,11 @@ const CatalogProductCard: React.FC<CatalogCardProps> = React.memo(({
   const hasConfirmedPrice = product.price != null && product.price > 0;
   const discountActive = hasConfirmedPrice && isProductDiscountActive(product);
   const isNew = isProductNewArrival(product);
+  const displayName = useMemo(() => getCleanProductName(product.name), [product.name]);
+  const topLabel = useMemo(() => getCardTopLabel(product), [product]);
+  const cleanOrigin = useMemo(() => getCleanOrigin(product.origin), [product.origin]);
+  const cleanSize = useMemo(() => getCleanPackageSize(product.packageSize), [product.packageSize]);
+  const cleanObservedPrice = useMemo(() => getCleanObservedPrice(product.observedPrice), [product.observedPrice]);
 
   const handleAdd = () => {
     onAddToCart(product, qty);
@@ -57,16 +69,19 @@ const CatalogProductCard: React.FC<CatalogCardProps> = React.memo(({
 
   return (
     <div className="bg-white rounded-2xl border border-stone-200/90 hover:border-emerald-500/70 shadow-2xs hover:shadow-md transition-all duration-200 flex flex-col overflow-hidden group">
-      {/* Product Card Top: Brand & Origin */}
-      <div className="px-2.5 sm:px-3.5 pt-2.5 sm:pt-3 pb-1 flex items-center justify-between text-[10px] sm:text-[11px] text-slate-500 font-medium">
-        <span className="truncate max-w-[65%] font-semibold text-emerald-800">
-          {product.brand && product.brand !== 'Non identificata' ? product.brand : (product.subCategory || product.category)}
-        </span>
-        <span className="text-slate-300 hidden sm:inline">·</span>
-        <span className="text-slate-600 font-medium truncate ml-1 text-right">
-          {product.origin || 'Importato'}
-        </span>
-      </div>
+      {/* Product Card Top: Category/Brand & Verified Origin (no duplicates or placeholders) */}
+      {(topLabel || cleanOrigin) && (
+        <div className="px-2.5 sm:px-3.5 pt-2.5 sm:pt-3 pb-1 flex items-center justify-between text-[10px] sm:text-[11px] text-slate-500 font-medium gap-1.5">
+          <span className="truncate font-semibold text-emerald-800">
+            {topLabel}
+          </span>
+          {cleanOrigin && (
+            <span className="text-slate-500 font-medium truncate text-right shrink-0 max-w-[45%]">
+              {cleanOrigin}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Product Image */}
       <div 
@@ -75,28 +90,16 @@ const CatalogProductCard: React.FC<CatalogCardProps> = React.memo(({
       >
         <OptimizedImage
           src={imgSrc}
-          alt={product.name}
+          alt={displayName}
           width={400}
           height={400}
           widths={[160, 400, 640]}
           sizes="(max-width: 640px) 46vw, (max-width: 1024px) 32vw, 280px"
           className="w-full h-full object-cover rounded-xl group-hover:scale-105 transition-transform duration-500"
         />
-        {/* Badges */}
+        {/* Badges (only customer-relevant promo & new arrival badges) */}
         <div className="absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-1 pointer-events-none">
-          {product.verificationStatus === 'da_identificare' ? (
-            <span className="px-1.5 py-0.5 bg-purple-700 text-white text-[9px] font-bold rounded shadow-2xs">
-              Da Identificare
-            </span>
-          ) : product.verificationStatus === 'da_verificare' ? (
-            <span className="px-1.5 py-0.5 bg-amber-600 text-white text-[9px] font-bold rounded shadow-2xs">
-              Da Verificare
-            </span>
-          ) : product.verificationStatus === 'in_revisione' ? (
-            <span className="px-1.5 py-0.5 bg-blue-600 text-white text-[9px] font-bold rounded shadow-2xs">
-              In Revisione
-            </span>
-          ) : isNew ? (
+          {isNew ? (
             <span className="px-1.5 py-0.5 bg-[#124b2e] text-white text-[9.5px] font-bold rounded shadow-2xs flex items-center gap-1 uppercase tracking-wider">
               <Sparkles className="w-2.5 h-2.5 text-amber-300" />
               <span>Nuovo</span>
@@ -124,14 +127,16 @@ const CatalogProductCard: React.FC<CatalogCardProps> = React.memo(({
           <h3 
             onClick={() => onOpenProductDetail(product)}
             className="font-bold text-[13px] sm:text-[14px] text-slate-900 group-hover:text-[#124b2e] transition-colors leading-snug cursor-pointer line-clamp-2 min-h-[36px] sm:min-h-[40px]"
-            title={product.name}
+            title={displayName}
           >
-            {product.name}
+            {displayName}
           </h3>
           
-          <p className="text-[11px] sm:text-[11.5px] text-slate-500 mt-0.5 mb-1.5 truncate">
-            {product.packageSize}
-          </p>
+          {cleanSize && (
+            <p className="text-[11px] sm:text-[11.5px] text-slate-500 mt-0.5 mb-1.5 truncate">
+              {cleanSize}
+            </p>
+          )}
 
           {/* Discreet Allergen Indicator (only when declared allergens exist) */}
           {(contains.length > 0 || dietaryBadges.length > 0) && (
@@ -178,11 +183,11 @@ const CatalogProductCard: React.FC<CatalogCardProps> = React.memo(({
               </div>
             ) : (
               <div className="flex flex-col">
-                <span className="text-[9.5px] text-slate-500 font-medium">Prezzo stimato:</span>
+                <span className="text-[9.5px] text-slate-500 font-medium">
+                  {cleanObservedPrice ? 'Prezzo indicativo:' : 'Disponibile:'}
+                </span>
                 <span className="font-extrabold text-[13px] sm:text-[14px] text-emerald-900">
-                  {product.observedPrice && product.observedPrice !== 'Non leggibile' && product.observedPrice !== 'Non confermato'
-                    ? `${product.observedPrice} (da conf.)`
-                    : 'Da verificare in cassa'}
+                  {cleanObservedPrice || 'Prezzo in negozio'}
                 </span>
               </div>
             )}
@@ -228,7 +233,7 @@ const CatalogProductCard: React.FC<CatalogCardProps> = React.memo(({
                   <span>Aggiunto!</span>
                 </>
               ) : (
-                <span>{hasConfirmedPrice ? 'Aggiungi' : 'Aggiungi al Carrello'}</span>
+                <span>Aggiungi</span>
               )}
             </button>
           </div>
