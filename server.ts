@@ -3296,10 +3296,6 @@ app.all('/api/*', (_req: Request, res: Response) => {
 
 // ----------------- SEO: DYNAMIC SITEMAP & ROBOTS.TXT -----------------
 function resolvePublicBaseUrl(req: Request): string {
-  const configured = process.env.APP_URL?.trim();
-  if (configured && /^https?:\/\//i.test(configured) && !configured.includes('your-app-url')) {
-    return configured.replace(/\/+$/, '');
-  }
   const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
     .split(',')[0]
     .trim()
@@ -3308,10 +3304,14 @@ function resolvePublicBaseUrl(req: Request): string {
   const rawHost = String(req.headers['x-forwarded-host'] || req.get('host') || '')
     .split(',')[0]
     .trim();
-  const safeHost = /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost)
-    ? rawHost
-    : 'ais-pre-lluq725hcham6kjhrsdsfw-364634059841.europe-west2.run.app';
-  return `${proto}://${safeHost}`;
+  if (/^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost)) {
+    return `${proto}://${rawHost}`;
+  }
+  const configured = process.env.APP_URL?.trim();
+  if (configured && /^https?:\/\//i.test(configured) && !configured.includes('your-app-url')) {
+    return configured.replace(/\/+$/, '');
+  }
+  return `${proto}://localhost:3000`;
 }
 
 function escapeXmlValue(value: string): string {

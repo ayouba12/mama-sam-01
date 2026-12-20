@@ -18,6 +18,14 @@
   ],
   "rewrites": [
     {
+      "source": "/sitemap.xml",
+      "destination": "/api/index?__path=/sitemap.xml"
+    },
+    {
+      "source": "/robots.txt",
+      "destination": "/api/index?__path=/robots.txt"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/index?__path=/$1"
     },

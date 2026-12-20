@@ -25,8 +25,12 @@ function normalizeApiRequestUrl(
 
   if (rewrittenPathParam && rewrittenPathParam.trim()) {
     const trimmed = rewrittenPathParam.trim().replace(/^\/+/, '');
-    const targetPath = trimmed.startsWith('api/') ? `/${trimmed}` : `/api/${trimmed}`;
     const cleanSearch = searchParams.toString();
+    if (trimmed === 'sitemap.xml' || trimmed === 'robots.txt') {
+      req.url = cleanSearch ? `/${trimmed}?${cleanSearch}` : `/${trimmed}`;
+      return;
+    }
+    const targetPath = trimmed.startsWith('api/') ? `/${trimmed}` : `/api/${trimmed}`;
     req.url = cleanSearch ? `${targetPath}?${cleanSearch}` : targetPath;
     return;
   }
