@@ -22,7 +22,7 @@
       "destination": "/api/index?__path=/$1"
     },
     {
-      "source": "/((?!api/|googleff6e7e0cae51934d\\.html$).*)",
+      "source": "/((?!api/|googleff6e7e0cae51934d\\.html$|sitemap\\.xml$|robots\\.txt$).*)",
       "destination": "/index.html"
     }
   ]

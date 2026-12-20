@@ -3294,6 +3294,68 @@ app.all('/api/*', (_req: Request, res: Response) => {
   res.status(404).json({ error: 'API endpoint not found.' });
 });
 
+// ----------------- SEO: DYNAMIC SITEMAP & ROBOTS.TXT -----------------
+function resolvePublicBaseUrl(req: Request): string {
+  const configured = process.env.APP_URL?.trim();
+  if (configured && /^https?:\/\//i.test(configured) && !configured.includes('your-app-url')) {
+    return configured.replace(/\/+$/, '');
+  }
+  const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const proto = rawProto === 'http' ? 'http' : 'https';
+  const rawHost = String(req.headers['x-forwarded-host'] || req.get('host') || '')
+    .split(',')[0]
+    .trim();
+  const safeHost = /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost)
+    ? rawHost
+    : 'ais-pre-lluq725hcham6kjhrsdsfw-364634059841.europe-west2.run.app';
+  return `${proto}://${safeHost}`;
+}
+
+function escapeXmlValue(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+app.get('/sitemap.xml', (req: Request, res: Response) => {
+  const baseUrl = resolvePublicBaseUrl(req);
+  const lastMod = new Date().toISOString().slice(0, 10);
+  const xml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    '  <url>',
+    `    <loc>${escapeXmlValue(`${baseUrl}/`)}</loc>`,
+    `    <lastmod>${lastMod}</lastmod>`,
+    '    <changefreq>daily</changefreq>',
+    '    <priority>1.0</priority>',
+    '  </url>',
+    '</urlset>'
+  ].join('\n');
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.send(xml);
+});
+
+app.get('/robots.txt', (req: Request, res: Response) => {
+  const baseUrl = resolvePublicBaseUrl(req);
+  const body = [
+    'User-agent: *',
+    'Allow: /',
+    'Disallow: /api/',
+    '',
+    `Sitemap: ${baseUrl}/sitemap.xml`
+  ].join('\n');
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.send(body);
+});
+
 // ----------------- VITE / STATIC SERVING -----------------
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
